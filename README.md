@@ -1,0 +1,286 @@
+# Reelcache · 影仓
+
+> 给 AList 用的**影视缓存仓**：把网盘里那些「大到不适合在线看」的片子，按需搬到本地，看完即走。
+> 不占带宽、不被限速、断点续传、有网页控制台。
+
+<p align="center">
+  <img alt="license" src="https://img.shields.io/badge/license-MIT-blue.svg">
+  <img alt="node" src="https://img.shields.io/badge/node-%E2%89%A518-brightgreen.svg">
+  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20PowerShell%205.1-lightgrey.svg">
+  <img alt="deps" src="https://img.shields.io/badge/dependencies-0-success.svg">
+</p>
+
+**Reelcache** = **Reel**（胶片盘 / 影片）+ **Cache**（缓存）。中文名「影仓」。
+
+> English: Reelcache is a self-hosted media cache manager for [AList](https://github.com/AlistGo/alist).
+> It mirrors large video files from your cloud drives onto local disks on demand, with a
+> resumable multi-connection engine, a web console, and a "keep it local while you watch" workflow.
+> Status: **v0.1 (Windows engine)**. Linux engine is on the roadmap.
+
+---
+
+## 为什么要做这个
+
+很多人的片库挂在网盘上（夸克 / 115 / 阿里云盘 …），由 AList 统一暴露。直接在线播放有两个坑：
+
+1. **码率高的片子在网盘侧限速** —— 4K 原盘动辄 60–80 GB，在线看会持续吃带宽，还容易被降速。
+2. **反复看同一部片子，每次都重新拉** —— 对网盘不友好，对自己也不友好。
+
+于是思路很简单：**网盘是仓库，本地是缓存**。
+
+```
+         ┌─────────────┐        WebDAV / API / 直链        ┌──────────────┐
+         │   网盘源     │ ───────────────────────────────▶ │  Reelcache   │
+         │ (AList 挂载) │                                  │   下载引擎    │
+         └─────────────┘                                  └──────┬───────┘
+                                                                 │ 分块 / 稀疏文件 / 续传
+                                                                 ▼
+                                                          ┌──────────────┐
+                                                          │ 本地缓存目录   │
+                                                          │ (D: / E: …)  │
+                                                          └──────┬───────┘
+                                                                 │ AList 挂载为 /★本地缓存★
+                                                                 ▼
+                                                          ┌──────────────┐
+                                                          │ 电视 / 播放器  │
+                                                          └──────────────┘
+```
+
+关键取舍是：**只缓存「大到值得搬」的文件**。小文件在网盘上直接看就行，搬下来纯属浪费磁盘。
+
+- 电影：单文件 **≥ 40 GB** 才进缓存列表
+- 剧集：单集 **≥ 10 GB** 才进缓存列表
+
+阈值都能在配置里改（见 [docs/configuration.md](docs/configuration.md)）。
+
+---
+
+## 它能做什么
+
+| 能力 | 说明 |
+|---|---|
+| 🎬 **影视库视图** | 把 AList 里的目录按「作品 / 季 / 集」聚合，中文名自动识别，多季合并成一张卡 |
+| 💾 **按体积准入** | 只显示值得缓存的作品，配 `≥40GB` / `≥10GB` 默认阈值 |
+| ⚡ **多连接分块下载** | 16 路 Range 并发 + 稀疏预分配 + 每块独立进度文件，实测 **48 MB/s** |
+| ⏸ **断点续传** | 进程被杀、断电、重启都不会丢进度，下一轮接着下 |
+| 🖱 **一键播放** | 点集数格子直接打开本地副本，零等待 |
+| 📥 **立即下载** | 排队里的任务可以强制马上开始，并跳过「低速自动中止」 |
+| ❓ **排队有理由** | 每条排队任务都写明「为什么还没开始」：等空位 / 失败退避 / 已暂停 |
+| 🧹 **自动清理** | 按保留天数 + 总容量上限回收，支持多盘 |
+| 🚫 **取消即墓碑** | 取消过的片子不会因为重新加入片单就"复活"（除非你明确要） |
+| 🖥 **零依赖** | 后端一个 `server.mjs`，前端一个 `index.html`，不要 `npm install` |
+
+---
+
+## 快速开始（Windows）
+
+### 0. 前置条件
+
+- 已部署并运行 **[AList](https://github.com/AlistGo/alist)**（本机或局域网均可）
+- **Node.js ≥ 18**（只用来跑 Web 控制台，零依赖）
+- **PowerShell 5.1**（Windows 自带）+ 一块放缓存的磁盘
+- AList **管理员账号**（下载引擎要用它登录 AList 调 API / WebDAV）
+
+### 1. 拿到代码
+
+```powershell
+git clone https://github.com/JarvisHsu/reelcache.git D:\reelcache
+cd D:\reelcache
+```
+
+### 2. 放好两份凭据/配置
+
+```powershell
+copy examples\alist.credentials.example.json alist.credentials.json
+copy examples\cache-config.example.json cache-config.json
+```
+
+然后按自己的环境改：
+
+`alist.credentials.json`（**不要提交、不要外发**）
+
+```json
+{
+  "BaseUrl": "http://127.0.0.1:5244",
+  "Username": "admin",
+  "Password": "你的 AList 密码"
+}
+```
+
+`cache-config.json` 至少改这几项：
+
+```jsonc
+{
+  "cacheRoot":  "D:\\MediaCache",          // 缓存根目录
+  "contentDir": "D:\\MediaCache\\content", // 实际放视频的目录
+  "stateDir":   "D:\\MediaCache\\state",   // 状态/进度/日志
+  "alistBase":  "http://127.0.0.1:5244",
+  "alistLog":   "C:\\alist\\data\\log\\log.log", // AList 的日志（用于播放让路，可留空）
+  "sourceMount": "/media",        // 你的网盘在 AList 里的挂载路径
+  "cacheMount":  "/★本地缓存★"     // 本地缓存目录在 AList 里的挂载名
+}
+```
+
+完整字段见 [docs/configuration.md](docs/configuration.md)。
+
+> AList 里需要把 `contentDir` 也挂载进来（例如挂到 `/★本地缓存★`），电视端才能播放本地副本。
+
+### 3. 启动 Web 控制台
+
+```powershell
+node web\server.mjs
+# 打开 http://127.0.0.1:8088
+```
+
+可用环境变量：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `REELCACHE_PORT` | `8088` | 控制台端口 |
+| `REELCACHE_HOST` | `0.0.0.0` | 监听地址 |
+| `REELCACHE_HOME` | 仓库根目录 | 配置/凭据所在目录 |
+| `REELCACHE_CONFIG` | `<home>/cache-config.json` | 配置文件路径 |
+| `REELCACHE_CREDENTIALS` | `<home>/alist.credentials.json` | 凭据文件路径 |
+
+### 4. 注册下载引擎的计划任务
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
+```
+
+它会注册两个计划任务：
+
+- `Reelcache-Daemon` —— 常驻调度器，每 ~10 秒检查一次「有没有该下的」
+- `Reelcache-Sync` —— 单次下载进程（由调度器拉起，下载一段就退出，天然抗崩溃）
+
+### 5. 开始用
+
+打开 `http://<你的机器>:8088`：
+
+1. 在「影视库」里找到片子 → 点集数格子里的 `＋N` 或直接点未缓存的集 → 加入下载
+2. 「正在准备」里能看到进度 / 速度 / ETA
+3. 下完变成绿色格子 → 点一下直接播放
+4. 「详情」里可以暂停 / 取消 / 立即下载
+
+---
+
+## 接入 AList 的三条通道
+
+Reelcache 不重新发明网盘访问，它复用 AList 提供的三条路：
+
+| 通道 | 用途 | 说明 |
+|---|---|---|
+| **WebDAV**（`/dav/<路径>`） | 取文件大小 + 实际下载（首选） | 最快，支持 `Range`、`PROPFIND` |
+| **AList REST API**（`/api/auth/login`、`/api/fs/get`） | 取大小、拿直链、列目录 | 当 WebDAV 解析不了某个目录时兜底 |
+| **签名直链**（`raw_url`） | 兜底下载 | `fs/get` 返回的 CDN 直链，支持 Range；不需要 Basic Auth |
+
+> 实测过一个真实坑：某些目录（名字里带 `...` 之类）**WebDAV 返回 404**，但 `/api/fs/get` 正常、
+> `raw_url` 也能下。Reelcache 会自动降级，详见 [docs/troubleshooting.md](docs/troubleshooting.md)。
+
+详细的接入配置、权限要求和自检脚本见 [docs/integration.md](docs/integration.md)。
+
+---
+
+## 架构
+
+```
+reelcache/
+├── web/                     # 控制台（零依赖 Node）
+│   ├── server.mjs           # HTTP + REST API + 状态聚合
+│   ├── index.html           # 单文件前端（影视库 / 详情 / 队列）
+│   ├── sw.js                # Service Worker（离线壳 + 版本自愈）
+│   └── smoke-test.mjs       # 前端静态/运行自检
+├── engine/                  # 下载引擎（PowerShell 5.1）
+│   ├── cache-daemon.ps1     # 常驻调度器
+│   ├── cache-cycle.ps1      # 编排：挑任务、拉起子进程
+│   ├── cache-sync.ps1       # 单任务下载：分块 / 续传 / 全局限速
+│   ├── cache-lib.ps1        # 公共库：配置、锁、AList、日志
+│   ├── cache-cleanup.ps1    # 保留期 / 容量回收
+│   └── cache-watchlist.ps1  # 片单维护
+├── docs/                    # 架构 / 接入 / 配置 / 排障 / 路线图
+├── examples/                # 配置与凭据模板
+└── scripts/                 # 安装 & 运维脚本
+```
+
+设计细节（分块协议、轮次模型、锁、墓碑、状态机）见 [docs/architecture.md](docs/architecture.md)。
+
+---
+
+## 关键设计一览
+
+- **稀疏预分配**：先把 `.part` 设成长度 = 文件总长，再按块写偏移，不会一上来吃掉 70 GB。
+- **每块独立进度文件**：`.b<N>.done` 记录该块已写字节，进程重启后逐块续传。
+- **轮次模型**：每个下载进程只跑一段（默认一整轮很长，但随时可被"立即下载/暂停/取消"打断），
+  靠调度器反复拉起 —— 断电、崩溃、手动 kill 都能自然恢复。
+- **并发上限两层**：`maxConcurrentTasks`（同时下几部）+ `maxConcurrentDownloads`（每部几路 Range）。
+- **连接池上限**：脚本启动时会调高 .NET 的 `DefaultConnectionLimit`，否则 16 路会被压成 2 路（详见排障文档）。
+- **片单 + 墓碑**：加入片单会自动撤销该路径的历史取消记录；取消则写墓碑，防止复活。
+- **状态派生**：网页看到的「下载中 / 排队 / 退避」不是直接读磁盘状态，而是按实际字节数推导，
+  避免编排未及时刷新导致"明明在下却显示排队"。
+
+---
+
+## 配置项速查
+
+| 字段 | 默认 | 含义 |
+|---|---|---|
+| `cacheRoot` | `D:\MediaCache` | 缓存总目录 |
+| `contentDir` | `<cacheRoot>\content` | 实际视频目录（要挂到 AList） |
+| `stateDir` | `<cacheRoot>\state` | 状态、进度、日志 |
+| `sourceMount` | `/media` | 网盘在 AList 里的挂载路径 |
+| `cacheMount` | `/★本地缓存★` | 本地缓存在 AList 里的挂载名 |
+| `maxConcurrentTasks` | `2` | 同时下载几部 |
+| `maxConcurrentDownloads` | `16` | 每部几路 Range 并发 |
+| `chunkMB` | `16` | 单次 Range 请求大小 |
+| `minSpeedMbps` | `10` | 低于此速度本轮中止并退避 |
+| `backoffMinutes` | `30` | 失败退避时间 |
+| `maxCacheGB` | `400` | 缓存总容量上限 |
+| `retentionDays` | `7` | 保留天数（按最近播放算） |
+| `minFreeGB` | `5` | 磁盘至少保留多少空闲 |
+| `localNameSuffix` | `【本地】` | 本地副本文件名后缀（用于区分源/缓存） |
+
+完整说明：[docs/configuration.md](docs/configuration.md)。
+
+---
+
+## 常见问题
+
+先看 [docs/troubleshooting.md](docs/troubleshooting.md)，里面都是在真实环境里踩过的坑：
+
+- 明明 16 路并发，速度却只有 0.2 MB/s（`.NET DefaultConnectionLimit = 2`）
+- 任务永远「排队中」，日志里每 10 秒一条「编排: 选中 1 部」
+- 点「缓存全部」没反应（历史取消记录的墓碑在挡）
+- 播放 `object not found`（本地文件名带后缀，但拼接 URL 时漏了）
+- WebDAV 对某个目录 404
+
+提 issue 请带上：`cache-config.json`（**去掉密码**）、`state/cache.log` 末尾 50 行、`node --version`。
+
+---
+
+## Roadmap
+
+- [x] Windows 下载引擎（PowerShell）
+- [x] Web 控制台 + 影视库视图
+- [x] 多盘缓存 + 自动回收
+- [ ] **Linux / macOS 引擎**（当前是 PowerShell，计划 Python 版）
+- [ ] Docker 一键镜像
+- [ ] 多用户 / 只读访客
+- [ ] 字幕自动匹配与入库
+- [ ] 播放进度回写（"看到哪"）
+
+欢迎在 [Issues](https://github.com/JarvisHsu/reelcache/issues) 里认领。
+
+---
+
+## 贡献
+
+见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全相关请看 [SECURITY.md](SECURITY.md)。
+
+## 许可证
+
+[MIT](LICENSE) © 2026 JarvisHsu
+
+## 致谢
+
+- [AList](https://github.com/AlistGo/alist) —— 没有它就没有这套玩法的起点
+- 所有在 issue 里贡献「我这里也这样」的踩坑者

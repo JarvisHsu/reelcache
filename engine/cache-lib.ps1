@@ -1,0 +1,506 @@
+﻿# 影片缓存子系统 —— 公共库
+# 被 cache-sync.ps1 / cache-cleanup.ps1 / cache-status.ps1 点源引用
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$script:CacheLibRoot = $PSScriptRoot
+if ([string]::IsNullOrEmpty($script:CacheLibRoot)) {
+    $script:CacheLibRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+}
+
+function Get-CacheConfig {
+    param([string]$Path)
+    if ([string]::IsNullOrEmpty($Path)) { $Path = Join-Path $script:CacheLibRoot 'cache-config.json' }
+    return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json)
+}
+
+function Write-Utf8NoBom {
+    param([string]$Path, [string]$Text)
+    $dir = Split-Path -Parent $Path
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $enc = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($Path, $Text, $enc)
+}
+
+function Write-CacheLog {
+    param($Config, [string]$Message, [string]$Level = 'INFO')
+    $line = ('{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message) + [Environment]::NewLine
+    $p = Join-Path $Config.stateDir 'cache.log'
+    $dir = Split-Path -Parent $p
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    if ((Test-Path -LiteralPath $p) -and ((Get-Item -LiteralPath $p).Length -gt 4MB)) {
+        $old = "$p.1"
+        if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }
+        Move-Item -LiteralPath $p -Destination $old -Force -ErrorAction SilentlyContinue
+    }
+    $enc = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::AppendAllText($p, $line, $enc)
+}
+
+function Initialize-CacheDirs {
+    param($Config)
+    foreach ($d in @($Config.cacheRoot, $Config.contentDir, $Config.stateDir,
+                     (Join-Path $Config.stateDir 'dl'),
+                     (Join-Path $Config.cacheRoot 'parts'))) {
+        if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+    }
+}
+
+function ConvertTo-CacheRelPath {
+    param($Config, [string]$VPath)
+    if ([string]::IsNullOrEmpty($VPath)) { return $null }
+    foreach ($m in @($Config.sourceMount, $Config.cacheMount)) {
+        if ($VPath -eq $m) { return '' }
+        if ($VPath.StartsWith($m + '/')) { return $VPath.Substring($m.Length + 1) }
+    }
+    return $null
+}
+
+function Get-CacheRoots {
+    param($Config)
+    if ($Config.PSObject.Properties.Name -contains 'contentRoots' -and @($Config.contentRoots).Count -gt 0) {
+        return @($Config.contentRoots)
+    }
+    return @([pscustomobject]@{ path = [string]$Config.contentDir; drive = ''; label = 'default' })
+}
+
+function Select-CacheRoot {
+    param($Config, [long]$NeedBytes = 0)
+    # 按「可用占比」选，而不是绝对值：
+    #   用绝对值会导致大容量盘永远胜出（E 765 GB vs D 258 GB 时 D 永远轮不到），
+    #   按占比两盘会同步消耗，长期保持相近的剩余比例。
+    $best = $null
+    $bestRatio = -1.0
+    foreach ($r in (Get-CacheRoots -Config $Config)) {
+        $free = 0.0
+        $total = 0.0
+        $drv = [string]$r.drive
+        if ($drv -eq '') { $drv = (Split-Path -Qualifier ([string]$r.path)).TrimEnd(':') }
+        if ($drv -ne '') {
+            try { $pd = Get-PSDrive -Name $drv; $free = $pd.Free; $total = $pd.Used + $pd.Free } catch { $free = 0; $total = 0 }
+        }
+        $ratio = 0.0
+        if ($total -gt 0) { $ratio = $free / $total }
+        if ($ratio -gt $bestRatio) { $bestRatio = $ratio; $best = $r }
+    }
+    if ($null -eq $best) { return [string]$Config.contentDir }
+    return [string]$best.path
+}
+function Get-CacheLocalPath {
+    param($Config, [string]$VPath)
+    $rel = ConvertTo-CacheRelPath -Config $Config -VPath $VPath
+    if ($null -eq $rel -or $rel -eq '') { return $null }
+    $root = Select-CacheRoot -Config $Config
+    $full = Join-Path $root ($rel -replace '/', '\')
+    # 给本地副本加后缀，否则电视上云端版和本地版同名，分不清在放哪个源
+    $suffix = ' 【本地】'
+    if ($Config.PSObject.Properties.Name -contains 'localNameSuffix') { $suffix = [string]$Config.localNameSuffix }
+    if ($suffix -ne '') {
+        $dir = Split-Path -Parent $full
+        $name = [System.IO.Path]::GetFileNameWithoutExtension($full)
+        $ext = [System.IO.Path]::GetExtension($full)
+        $full = Join-Path $dir ($name + $suffix + $ext)
+    }
+    return $full
+}
+
+# 反解：把本地文件名里的后缀去掉，映射回 /media 的原名
+function Remove-CacheLocalSuffix {
+    param($Config, [string]$VPath)
+    $suffix = ' 【本地】'
+    if ($Config.PSObject.Properties.Name -contains 'localNameSuffix') { $suffix = [string]$Config.localNameSuffix }
+    if ($suffix -eq '') { return $VPath }
+    $dir = [System.IO.Path]::GetDirectoryName($VPath)
+    $name = [System.IO.Path]::GetFileNameWithoutExtension($VPath)
+    $ext = [System.IO.Path]::GetExtension($VPath)
+    if ($name.EndsWith($suffix)) { $name = $name.Substring(0, $name.Length - $suffix.Length) }
+    $d = ($dir -replace '\\', '/')
+    return ($d + '/' + $name + $ext)
+}
+
+function Test-IsVideoPath {
+    param($Config, [string]$Path)
+    if ([string]::IsNullOrEmpty($Path)) { return $false }
+    $ext = [System.IO.Path]::GetExtension($Path)
+    if ([string]::IsNullOrEmpty($ext)) { return $false }
+    return ($Config.videoExtensions -contains $ext.ToLower())
+}
+
+# ---------------------------------------------------------------- 目录（catalog）
+
+function Get-CatalogPath { param($Config) Join-Path $Config.stateDir 'catalog.json' }
+
+function Read-Catalog {
+    param($Config)
+    $p = Get-CatalogPath -Config $Config
+    $map = @{}
+    if (Test-Path -LiteralPath $p) {
+        $raw = Get-Content -LiteralPath $p -Raw -Encoding UTF8
+        if (-not [string]::IsNullOrWhiteSpace($raw)) {
+            try {
+                $obj = $raw | ConvertFrom-Json
+                if ($obj -and ($obj.PSObject.Properties.Name -contains 'files')) {
+                    foreach ($pr in $obj.files.PSObject.Properties) {
+                        $entry = $pr.Value
+                        # 老条目没有 priority/source，补上，避免 StrictMode 下取值报错
+                        if (-not ($entry.PSObject.Properties.Name -contains 'priority')) {
+                            $entry | Add-Member -NotePropertyName priority -NotePropertyValue 0 -Force
+                        }
+                        if (-not ($entry.PSObject.Properties.Name -contains 'source')) {
+                            $entry | Add-Member -NotePropertyName source -NotePropertyValue 'play' -Force
+                        }
+                        $map[$pr.Name] = $entry
+                    }
+                }
+            } catch { }
+        }
+    }
+    return $map
+}
+
+function Save-Catalog {
+    param($Config, [hashtable]$Catalog)
+    $p = Get-CatalogPath -Config $Config
+    $json = ([ordered]@{ files = $Catalog }) | ConvertTo-Json -Depth 10
+    $tmp = "$p.tmp"
+    Write-Utf8NoBom -Path $tmp -Text $json
+    Move-Item -LiteralPath $tmp -Destination $p -Force
+}
+
+function New-CatalogEntry {
+    param([string]$VPath, [string]$LocalPath, [int]$Priority = 0, [string]$Source = 'play')
+    return [pscustomobject]@{
+        vpath         = $VPath
+        localPath     = $LocalPath
+        size          = 0
+        state         = 'pending'
+        lastPlayed    = $null
+        lastQueued    = (Get-Date).ToString('o')
+        completedAt   = $null
+        nextAttemptAt = $null
+        failCount     = 0
+        lastError     = $null
+        priority      = $Priority
+        source        = $Source
+    }
+}
+
+# ---------------------------------------------------------------- 单实例锁
+
+function Enter-CacheLock {
+    param($Config)
+    $p = Join-Path $Config.stateDir 'cache.lock'
+    $dir = Split-Path -Parent $p
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    try {
+        $fs = New-Object System.IO.FileStream($p, [System.IO.FileMode]::OpenOrCreate,
+            [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        return $fs
+    } catch { return $null }
+}
+
+function Exit-CacheLock {
+    param($Handle)
+    if ($null -ne $Handle) { try { $Handle.Close(); $Handle.Dispose() } catch { } }
+}
+
+# 按名字取锁。用于「同时下 N 部」：每个文件一把独立锁，互不阻塞。
+function Enter-NamedLock {
+    param($Config, [string]$Name)
+    $p = Join-Path $Config.stateDir ('lock-{0}.lck' -f $Name)
+    $dir = Split-Path -Parent $p
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    try {
+        return New-Object System.IO.FileStream($p, [System.IO.FileMode]::OpenOrCreate,
+            [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    } catch { return $null }
+}
+
+function Get-ShortHash([string]$Text) {
+    $md5 = [System.Security.Cryptography.MD5]::Create()
+    $h = [System.BitConverter]::ToString($md5.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))).Replace('-', '').ToLower()
+    return $h.Substring(0, 12)
+}
+
+# ---------------------------------------------------------------- 播放检测
+
+# AList 进程当前的 IO 读取速率（MB/s）。拿不到返回 -1。
+# 用来区分「电视在真播放」和「电视只是挂着一个空闲的长连接」。
+function Get-AlistIoReadMBps {
+    param([string]$ProcessName = 'alist')
+    try {
+        $o = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfProc_Process -Filter ("Name='{0}'" -f $ProcessName) -ErrorAction Stop
+        if ($null -ne $o) { return [double]$o.IOReadBytesPersec / 1MB }
+    } catch { }
+    return -1.0
+}
+
+# 是否正在播放：有远端 WebDAV 客户端 **且** AList 确实在往外吐数据。
+# 只有连接但没有数据流动（播放器挂着空闲连接）不算播放。
+function Test-PlaybackActive {
+    param($Config, [int]$Port = 5244)
+    $clients = @(Get-RemoteWebDavClients -Port $Port)
+    if ($clients.Count -eq 0) { return $false }
+    $io = Get-AlistIoReadMBps
+    if ($io -ge 0) { return ($io -ge 1.0) }
+    return $true
+}
+
+function Get-RemoteWebDavClients {
+    param([int]$Port = 5244)
+    $out = @()
+    try {
+        $conns = Get-NetTCPConnection -LocalPort $Port -State Established -ErrorAction Stop
+    } catch { return $out }
+    foreach ($c in $conns) {
+        $ra = [string]$c.RemoteAddress
+        if ($ra -eq '127.0.0.1' -or $ra -eq '::1' -or $ra -eq '0.0.0.0' -or $ra -eq '::') { continue }
+        if ($out -notcontains $ra) { $out += $ra }
+    }
+    return $out
+}
+
+# ---------------------------------------------------------------- 日志切片
+
+function Read-LogSlice {
+    param([string]$Path, [long]$From, [long]$To)
+    if ($To -le $From) { return '' }
+    $fs = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::Open,
+        [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try {
+        $len = [int]($To - $From)
+        $fs.Seek($From, [System.IO.SeekOrigin]::Begin) | Out-Null
+        $buf = New-Object byte[] $len
+        $read = 0
+        while ($read -lt $len) {
+            $n = $fs.Read($buf, $read, $len - $read)
+            if ($n -le 0) { break }
+            $read += $n
+        }
+        return [System.Text.Encoding]::UTF8.GetString($buf, 0, $read)
+    } finally { $fs.Close() }
+}
+
+function Get-VideoPlayEvents {
+    param($Config, [string]$Text)
+    $events = @()
+    if ([string]::IsNullOrEmpty($Text)) { return $events }
+    $rx = [regex]'\[GIN\]\s+(\d{4})/(\d{2})/(\d{2})\s+-\s+(\d{2}:\d{2}:\d{2})\s*\|\s*(\d{3})\s*\|\s*([^|]*)\|\s*([^|]*)\|\s*([A-Z]+)\s+"([^"]+)"'
+    foreach ($m in $rx.Matches($Text)) {
+        if ($m.Groups[8].Value -ne 'GET') { continue }
+        $client = $m.Groups[7].Value.Trim()
+        if ($client -eq '127.0.0.1' -or $client -eq '::1') { continue }
+        $path = $m.Groups[9].Value
+        if (-not $path.StartsWith('/dav/')) { continue }
+        $vpath = $path.Substring(4)
+        if (-not (Test-IsVideoPath -Config $Config -Path $vpath)) { continue }
+        $ts = '{0}-{1}-{2}T{3}' -f $m.Groups[1].Value, $m.Groups[2].Value, $m.Groups[3].Value, $m.Groups[4].Value
+        $events += [pscustomobject]@{ VPath = $vpath; Client = $client; Time = $ts }
+    }
+    return $events
+}
+
+# ---------------------------------------------------------------- 通用
+
+# ---------------------------------------------------------------- AList API
+
+$script:AlistTokenCache = $null
+
+function Get-AlistToken {
+    param($Config)
+    if ($script:AlistTokenCache) { return $script:AlistTokenCache }
+    try {
+        $credPath = Join-Path $script:CacheLibRoot '..\alist.credentials.json'
+        $cred = Get-Content -LiteralPath $credPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $body = '{"username":"' + $cred.Username + '","password":"' + $cred.Password + '"}'
+        $r = Invoke-WebRequest -Uri ([string]$Config.alistBase + '/api/auth/login') -Method Post `
+            -Body $body -ContentType 'application/json; charset=utf-8' -UseBasicParsing -TimeoutSec 20
+        $j = [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray()) | ConvertFrom-Json
+        if ($j.code -eq 200 -and $j.data -and $j.data.token) { $script:AlistTokenCache = $j.data.token }
+    } catch { }
+    return $script:AlistTokenCache
+}
+
+function Invoke-AlistFsList {
+    param($Config, [string]$Path)
+    $tok = Get-AlistToken -Config $Config
+    if (-not $tok) { return @() }
+    try {
+        $payload = @{ path = $Path; password = ''; page = 1; per_page = 0; refresh = $false } | ConvertTo-Json -Compress
+        $r = Invoke-WebRequest -Uri ([string]$Config.alistBase + '/api/fs/list') -Method Post `
+            -Body $payload -Headers @{ Authorization = $tok } `
+            -ContentType 'application/json; charset=utf-8' -UseBasicParsing -TimeoutSec 30
+        $j = [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray()) | ConvertFrom-Json
+        if ($j.code -ne 200 -or -not $j.data) { return @() }
+        return @($j.data.content)
+    } catch { return @() }
+}
+
+# ---------------------------------------------------------------- 剧集识别
+
+# 从文件名里认出「第几季第几集」。认不出就返回 null（电影、综艺合集等）。
+function Get-EpisodeMarker {
+    param([string]$FileName)
+    if ([string]::IsNullOrWhiteSpace($FileName)) { return $null }
+    $base = [System.IO.Path]::GetFileNameWithoutExtension($FileName)
+    $patterns = @(
+        @{ Rx = '(?i)S(\d{1,2})[.\s_-]?E(\d{1,4})'; S = 1; E = 2 },
+        @{ Rx = '(?i)(?:^|[.\s_-])(?:EP|E|Episode)[.\s_-]?(\d{1,4})(?:[.\s_-]|$)'; S = 0; E = 1 },
+        @{ Rx = '第\s*(\d{1,4})\s*[集话]'; S = 0; E = 1 }
+    )
+    foreach ($p in $patterns) {
+        $m = [regex]::Match($base, $p.Rx)
+        if ($m.Success) {
+            $ep = [int]$m.Groups[$p.E].Value
+            $season = 0
+            if ($p.S -gt 0) { $season = [int]$m.Groups[$p.S].Value }
+            $stem = $base.Substring(0, $m.Index).TrimEnd('.', ' ', '_', '-', '[').ToLower()
+            return [pscustomobject]@{ Stem = $stem; Season = $season; Episode = $ep }
+        }
+    }
+    return $null
+}
+
+# 找出同目录里紧跟其后的 Count 集。
+function Get-SeriesNextEpisodes {
+    param($Config, [string]$VPath, [int]$Count)
+    if ($Count -le 0) { return @() }
+    $parts = $VPath -split '/'
+    if ($parts.Count -lt 3) { return @() }
+    $fileName = $parts[-1]
+    $dirPath = ($parts[0..($parts.Count - 2)]) -join '/'
+
+    $cur = Get-EpisodeMarker -FileName $fileName
+    if ($null -eq $cur) { return @() }
+
+    $entries = @(Invoke-AlistFsList -Config $Config -Path $dirPath)
+    if ($entries.Count -eq 0) { return @() }
+
+    $cands = @()
+    foreach ($e in $entries) {
+        if ($e.is_dir) { continue }
+        $nm = [string]$e.name
+        if (-not (Test-IsVideoPath -Config $Config -Path $nm)) { continue }
+        $mk = Get-EpisodeMarker -FileName $nm
+        if ($null -eq $mk) { continue }
+        if ($mk.Stem -ne $cur.Stem) { continue }
+        if ($mk.Season -ne $cur.Season) { continue }
+        if ($mk.Episode -le $cur.Episode) { continue }
+        if ($mk.Episode -gt ($cur.Episode + $Count)) { continue }
+        $cands += [pscustomobject]@{ VPath = ($dirPath + '/' + $nm); Episode = $mk.Episode }
+    }
+    return @($cands | Sort-Object Episode | Select-Object -First $Count | ForEach-Object { $_.VPath })
+}
+
+# ---------------------------------------------------------------- 片单
+
+function Get-WatchlistPath { param($Config) Join-Path $Config.stateDir 'watchlist.json' }
+
+function Read-Watchlist {
+    param($Config)
+    $p = Get-WatchlistPath -Config $Config
+    if (-not (Test-Path -LiteralPath $p)) { return @() }
+    try {
+        $raw = Get-Content -LiteralPath $p -Raw -Encoding UTF8
+        if ([string]::IsNullOrWhiteSpace($raw)) { return @() }
+        $j = $raw | ConvertFrom-Json
+        if ($j.PSObject.Properties.Name -contains 'items') { return @($j.items) }
+    } catch { }
+    return @()
+}
+
+function Save-Watchlist {
+    param($Config, $Items)
+    $p = Get-WatchlistPath -Config $Config
+    $json = ([ordered]@{ items = @($Items) }) | ConvertTo-Json -Depth 6
+    $tmp = "$p.tmp"
+    Write-Utf8NoBom -Path $tmp -Text $json
+    Move-Item -LiteralPath $tmp -Destination $p -Force
+}
+
+# ---------------------------------------------------------------- 取消墓碑
+# 网页上「取消」的任务要留个墓碑，否则：
+#   1) 正在跑的 sync 轮次会把内存里的旧 catalog 整份写回，把它复活
+#   2) 日志里那条播放记录下次被扫到，又会被重新入队
+function Get-TombstonePath { param($Config) Join-Path $Config.stateDir 'cancelled.json' }
+
+function Read-Tombstones {
+    param($Config)
+    $map = @{}
+    $p = Get-TombstonePath -Config $Config
+    if (-not (Test-Path -LiteralPath $p)) { return $map }
+    try {
+        $raw = Get-Content -LiteralPath $p -Raw -Encoding UTF8
+        if ([string]::IsNullOrWhiteSpace($raw)) { return $map }
+        $obj = $raw | ConvertFrom-Json
+        if ($obj -and ($obj.PSObject.Properties.Name -contains 'items')) {
+            foreach ($it in @($obj.items)) {
+                if ($it.vpath) { $map[[string]$it.vpath] = [string]$it.at }
+            }
+        }
+    } catch { }
+    return $map
+}
+
+function Save-Tombstones {
+    param($Config, [hashtable]$Map)
+    $p = Get-TombstonePath -Config $Config
+    $items = @()
+    foreach ($k in $Map.Keys) { $items += [pscustomobject]@{ vpath = $k; at = $Map[$k] } }
+    $json = ([ordered]@{ items = $items }) | ConvertTo-Json -Depth 4
+    $tmp = "$p.tmp"
+    Write-Utf8NoBom -Path $tmp -Text $json
+    Move-Item -LiteralPath $tmp -Destination $p -Force
+}
+
+# ---------------------------------------------------------------- 稀疏文件
+
+# 把文件标记为稀疏（FSCTL_SET_SPARSE）。
+# 必须做：按块并发写同一个文件时，如果不稀疏，写到第 3 块的起点就会让文件
+# 立刻长到 28GB 并真占 28GB 磁盘（NTFS 会把中间的洞补零）。
+function Enable-SparseFile {
+    param([string]$Path)
+    if (-not ('CacheSparse' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+
+public static class CacheSparse
+{
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool DeviceIoControl(IntPtr hDevice, uint dwIoControlCode,
+        IntPtr lpInBuffer, uint nInBufferSize, IntPtr lpOutBuffer, uint nOutBufferSize,
+        out uint lpBytesReturned, IntPtr lpOverlapped);
+
+    private const uint FSCTL_SET_SPARSE = 0x000900C4;
+
+    public static bool Mark(string path)
+    {
+        using (var fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite))
+        {
+            uint ret;
+            return DeviceIoControl(fs.SafeFileHandle.DangerousGetHandle(), FSCTL_SET_SPARSE,
+                IntPtr.Zero, 0, IntPtr.Zero, 0, out ret, IntPtr.Zero);
+        }
+    }
+}
+'@ -ErrorAction Stop
+    }
+    return [CacheSparse]::Mark($Path)
+}
+
+function Format-Size([double]$b) {    if ($b -ge 1GB) { return ('{0:N2} GB' -f ($b / 1GB)) }
+    if ($b -ge 1MB) { return ('{0:N1} MB' -f ($b / 1MB)) }
+    if ($b -ge 1KB) { return ('{0:N0} KB' -f ($b / 1KB)) }
+    return ('{0:N0} B' -f $b)
+}
+
+function Get-DirectoryBytes {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return 0L }
+    $sum = 0L
+    Get-ChildItem -LiteralPath $Path -Recurse -File -Force -ErrorAction SilentlyContinue |
+        ForEach-Object { $sum += $_.Length }
+    return $sum
+}

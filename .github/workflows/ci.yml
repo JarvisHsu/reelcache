@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 检查所有 .mjs 语法
+        run: |
+          set -e
+          for f in web/*.mjs; do
+            echo "→ $f"
+            node --check "$f"
+          done
+
+      - name: 检查 .ps1 必须是 UTF-8 with BOM
+        run: |
+          fail=0
+          for f in engine/*.ps1 scripts/*.ps1; do
+            [ -e "$f" ] || continue
+            head=$(head -c 3 "$f" | od -An -tx1 | tr -d ' \n')
+            if [ "$head" != "efbbbf" ]; then
+              echo "::error file=$f::PowerShell 脚本必须是 UTF-8 with BOM（PS 5.1 否则按 GBK 解析）"
+              fail=1
+            else
+              echo "✓ $f"
+            fi
+          done
+          exit $fail
+
+      - name: 检查仓库里没有凭据/本地配置
+        run: |
+          fail=0
+          for f in alist.credentials.json cache-config.json llm.local.json; do
+            if [ -e "$f" ]; then
+              echo "::error::不应提交 $f"
+              fail=1
+            fi
+          done
+          exit $fail
+
+  smoke:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 用示例配置起一个空控制台并跑冒烟
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\rc\state" | Out-Null
+          $cfg = Get-Content examples/cache-config.example.json -Raw | ConvertFrom-Json
+          $cfg.cacheRoot  = "$env:RUNNER_TEMP\rc"
+          $cfg.contentDir = "$env:RUNNER_TEMP\rc\content"
+          $cfg.stateDir   = "$env:RUNNER_TEMP\rc\state"
+          $cfg.alistBase  = "http://127.0.0.1:59999"   # 故意不可用：控制台应容忍
+          $cfg | ConvertTo-Json -Depth 8 | Set-Content "$env:RUNNER_TEMP\rc\cache-config.json" -Encoding utf8
+          $env:REELCACHE_HOME = "$env:RUNNER_TEMP\rc"
+          $env:REELCACHE_PORT = "8088"
+          Start-Process node -ArgumentList "web/server.mjs" -NoNewWindow
+          Start-Sleep -Seconds 6
+          node web/smoke-test.mjs

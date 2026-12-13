@@ -1,0 +1,40 @@
+{
+  "cacheRoot": "D:\\MediaCache",
+  "contentDir": "D:\\MediaCache\\content",
+  "stateDir": "D:\\MediaCache\\state",
+
+  "alistBase": "http://127.0.0.1:5244",
+  "alistLog": "C:\\alist\\data\\log\\log.log",
+  "sourceMount": "/media",
+  "cacheMount": "/★本地缓存★",
+
+  "videoExtensions": [".mkv", ".mp4", ".ts", ".m2ts", ".avi", ".mov", ".wmv", ".flv", ".rmvb", ".iso", ".mpg", ".mpeg"],
+
+  "maxConcurrentDownloads": 16,
+  "chunkMB": 16,
+  "runSecondsPerCycle": 86400,
+
+  "minSpeedMbps": 10,
+  "backoffMinutes": 30,
+
+  "maxCacheGB": 400,
+  "retentionDays": 7,
+  "minFreeGB": 5,
+
+  "seriesAhead": 3,
+  "watchlistPriority": 10,
+  "maxTotalMbps": 0,
+  "maxConcurrentTasks": 2,
+  "autoQueueOnPlay": false,
+
+  "localNameSuffix": "【本地】",
+
+  "contentRoots": [
+    {
+      "path": "D:\\MediaCache\\content",
+      "drive": "D",
+      "label": "D盘",
+      "partsDir": "D:\\MediaCache\\parts"
+    }
+  ]
+}

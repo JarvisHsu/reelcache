@@ -1,0 +1,37 @@
+# ---- 凭据与本地配置（绝对不要提交）----
+alist.credentials.json
+cache-config.json
+llm.local.json
+*.local.json
+.env
+.env.*
+
+# ---- 运行期数据 ----
+state/
+logs/
+parts/
+parts-*/
+content/
+*.log
+*.part
+*.done
+*.lck
+*.arg
+
+# ---- 备份 / 临时产物 ----
+*.bak
+*.bak2
+*.bak3
+*.tmp
+_*.png
+_*.mjs
+_mockup.html
+
+# ---- 常见系统垃圾 ----
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- 依赖（本项目零依赖，但防止误提交）----
+node_modules/
+package-lock.json
