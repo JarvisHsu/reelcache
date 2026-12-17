@@ -51,6 +51,14 @@ feat: <what>
 docs: <what>
 ```
 
+### 发布 Release 检查清单
+
+发布前先把说明写进 `docs/releases/v<版本>.md`（纯 Markdown），再把它作为 Release 正文发布：
+
+- 用 `[System.IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)` 或 `Get-Content -Raw -Encoding UTF8` 读取**纯文本**，不要把 `Get-Item`/`Get-Content` 的对象直接塞进 API body 或 `ConvertTo-Json`。
+- 发布后核对三件事：正文首行正常、正文长度合理（不是几万字符的对象转储）、不包含 `=>` / `PSPath` / `PSProvider` 等 PowerShell 对象痕迹。
+- 用 GitHub API 更新已有 Release 正文可 `PATCH /repos/<owner>/<repo>/releases/<release_id>`（只传需要改的字段）。
+
 ## 可以认领的方向
 
 见 [docs/roadmap.md](docs/roadmap.md)。特别欢迎：

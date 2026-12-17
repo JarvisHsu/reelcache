@@ -41,8 +41,12 @@ Write-Host ("失败     : {0} 部" -f $failed.Count)
 Write-Host ("容量上限 : {0} GB    保留期: {1} 天" -f $cfg.maxCacheGB, $cfg.retentionDays)
 
 $drive = (Split-Path -Qualifier $cfg.contentDir).TrimEnd(':')
-$free = (Get-PSDrive -Name $drive).Free
-Write-Host ("{0} 盘剩余: {1}" -f $drive, (Format-Size $free))
+$spaceInfo = Get-FreeSpaceInfo -Path ([string]$cfg.contentDir) -Drive $drive
+if ($null -eq $spaceInfo) {
+    Write-Host ("{0} 盘剩余: 无法读取（请检查服务账户对 {1} 的访问权限）" -f $drive, $cfg.contentDir)
+} else {
+    Write-Host ("{0} 盘剩余: {1}" -f $drive, (Format-Size ([long]$spaceInfo.Free)))
+}
 Write-Host ''
 
 if ($catalog.Count -eq 0) {

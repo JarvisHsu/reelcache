@@ -64,6 +64,37 @@ function Get-CacheRoots {
     return @([pscustomobject]@{ path = [string]$Config.contentDir; drive = ''; label = 'default' })
 }
 
+function Get-FreeSpaceInfo {
+    # 取某个真实路径/盘符的剩余空间。优先 .NET DriveInfo；失败再回退 Get-PSDrive。
+    # 服务账户（LocalService）对盘根没权限时，直接 Get-PSDrive 可能返回 0/抛错，不能当成“磁盘已满”。
+    param([string]$Path = '', [string]$Drive = '')
+    $probes = @()
+    if ($Path -ne '') { $probes += $Path }
+    $d = $Drive.TrimEnd(':')
+    if ($d -ne '') { $probes += ($d + ':\') }
+    elseif ($Path -ne '') { try { $probes += (Split-Path -Qualifier $Path) } catch { } }
+    foreach ($p in $probes) {
+        try {
+            $root = [System.IO.Path]::GetPathRoot($p)
+            if ($root) {
+                $di = New-Object System.IO.DriveInfo($root)
+                if ($di.IsReady -and $di.TotalSize -gt 0) {
+                    return [pscustomobject]@{ Free = [long]$di.AvailableFreeSpace; Total = [long]$di.TotalSize; Source = $p }
+                }
+            }
+        } catch { }
+    }
+    foreach ($p in $probes) {
+        try {
+            $pd = Get-PSDrive -Name (Split-Path -Qualifier $p).TrimEnd(':') -ErrorAction Stop
+            if ($pd -and (($pd.Used + $pd.Free) -gt 0)) {
+                return [pscustomobject]@{ Free = [long]$pd.Free; Total = [long]($pd.Used + $pd.Free); Source = ('PSDrive:' + $p) }
+            }
+        } catch { }
+    }
+    return $null
+}
+
 function Select-CacheRoot {
     param($Config, [long]$NeedBytes = 0)
     # 按「可用占比」选，而不是绝对值：
@@ -76,9 +107,8 @@ function Select-CacheRoot {
         $total = 0.0
         $drv = [string]$r.drive
         if ($drv -eq '') { $drv = (Split-Path -Qualifier ([string]$r.path)).TrimEnd(':') }
-        if ($drv -ne '') {
-            try { $pd = Get-PSDrive -Name $drv; $free = $pd.Free; $total = $pd.Used + $pd.Free } catch { $free = 0; $total = 0 }
-        }
+        $info = Get-FreeSpaceInfo -Path ([string]$r.path) -Drive $drv
+        if ($null -ne $info) { $free = [double]$info.Free; $total = [double]$info.Total }
         $ratio = 0.0
         if ($total -gt 0) { $ratio = $free / $total }
         if ($ratio -gt $bestRatio) { $bestRatio = $ratio; $best = $r }

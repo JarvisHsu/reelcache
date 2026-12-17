@@ -33,6 +33,17 @@ ok('返回 tasks/disks/counts', Array.isArray(st.json.tasks) && Array.isArray(st
 const done = st.json.tasks.filter((t) => t.state === 'done');
 ok('done 条目都有 rootLabel', done.every((t) => !!t.rootLabel), '共 ' + done.length + ' 条');
 ok('disks 数量与配置一致', st.json.disks.length === (cfg.contentRoots || []).length);
+if ((cfg.contentRoots || []).length) {
+  const d0 = st.json.disks[0] || {};
+  ok('磁盘容量/可用空间 > 0（服务账户下也不能误报 0）', Number(d0.totalGB) > 0 && Number(d0.freeGB) > 0, `totalGB=${d0.totalGB} freeGB=${d0.freeGB}`);
+}
+const stIdx = await call('GET', '/api/index/status');
+ok('/api/index/status 200 且字段齐全', stIdx.status === 200 && stIdx.json && stIdx.json.ok === true
+  && typeof stIdx.json.indexing === 'boolean' && !!stIdx.json.progress
+  && typeof stIdx.json.progress.dirs === 'number' && typeof stIdx.json.progress.found === 'number',
+  `indexing=${stIdx.json && stIdx.json.indexing} videos=${stIdx.json && stIdx.json.videos}`);
+const libProbe = await call('GET', '/api/library?limit=1');
+ok('/api/library 带索引元信息', libProbe.status === 200 && libProbe.json && typeof libProbe.json.indexing === 'boolean' && !!libProbe.json.progress && 'builtAt' in libProbe.json);
 
 for (const u of ['/', '/lite', '/manifest.webmanifest', '/sw.js', '/icon-192.png', '/icon-512.png']) {
   const r = await fetch(BASE + u);
