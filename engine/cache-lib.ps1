@@ -192,9 +192,36 @@ function Save-Catalog {
     param($Config, [hashtable]$Catalog)
     $p = Get-CatalogPath -Config $Config
     $json = ([ordered]@{ files = $Catalog }) | ConvertTo-Json -Depth 10
-    $tmp = "$p.tmp"
+    # 允许多部片子并发下载（每个 sync 子进程各自写 catalog）：临时文件名必须唯一，
+    # 并用命名互斥锁把「写临时文件 + 原子替换」串行化。以前固定用 catalog.json.tmp + Move-Item -Force，
+    # 两个进程同时收尾时会互相踩踏报「当文件已存在时，无法创建该文件」，甚至丢失写入。
+    $tmp = ('{0}.{1}.{2}.tmp' -f $p, $PID, [guid]::NewGuid().ToString('N').Substring(0, 8))
     Write-Utf8NoBom -Path $tmp -Text $json
-    Move-Item -LiteralPath $tmp -Destination $p -Force
+    $mtx = $null
+    $locked = $false
+    try {
+        try {
+            $mtx = New-Object System.Threading.Mutex($false, 'Local\ReelcacheCatalogWrite')
+            $locked = $mtx.WaitOne(20000)
+        } catch { $locked = $false }
+        $ok = $false
+        for ($i = 0; $i -lt 6; $i++) {
+            try {
+                if ([System.IO.File]::Exists($p)) { [System.IO.File]::Replace($tmp, $p, [System.Management.Automation.Language.NullString]::Value) }
+                else { [System.IO.File]::Move($tmp, $p) }
+                $ok = $true
+                break
+            } catch {
+                if ($i -ge 5) { throw }
+                Start-Sleep -Milliseconds 150
+            }
+        }
+        if (-not $ok) { throw ('保存 catalog 失败: ' + $p) }
+    } finally {
+        if ($locked -and $mtx) { try { $mtx.ReleaseMutex() } catch { } }
+        if ($mtx) { try { $mtx.Dispose() } catch { } }
+        try { if ([System.IO.File]::Exists($tmp)) { [System.IO.File]::Delete($tmp) } } catch { }
+    }
 }
 
 function New-CatalogEntry {
@@ -481,6 +508,54 @@ function Save-Tombstones {
     $tmp = "$p.tmp"
     Write-Utf8NoBom -Path $tmp -Text $json
     Move-Item -LiteralPath $tmp -Destination $p -Force
+}
+
+# ---------------------------------------------------------------- 长路径（>260 字符）
+# Windows PowerShell 5.1 / .NET Framework 的 Test-Path / Get-Item / Move-Item / Remove-Item
+# 对超过 MAX_PATH(260) 的路径会报 DirectoryNotFoundException（中文长片名 + 【本地】后缀很常见）。
+# 这些包装函数用 \\?\ 扩展前缀调用 .NET API，支持最长约 32767 字符。
+
+function ConvertTo-LongPath {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $Path }
+    if ($Path.StartsWith('\\?\')) { return $Path }
+    if ($Path.StartsWith('\\')) { return ('\\?\UNC\' + $Path.Substring(2)) }
+    if ($Path -match '^[A-Za-z]:[\\/]') { return ('\\?\' + $Path) }
+    return $Path
+}
+
+function Test-FileLong {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    try { return [System.IO.File]::Exists((ConvertTo-LongPath $Path)) } catch { return $false }
+}
+
+function Get-FileLengthLong {
+    param([string]$Path)
+    if (-not (Test-FileLong $Path)) { return 0L }
+    try { return [long](New-Object System.IO.FileInfo((ConvertTo-LongPath $Path))).Length } catch { return 0L }
+}
+
+function Ensure-DirectoryLong {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return }
+    $lp = ConvertTo-LongPath $Path
+    if (-not [System.IO.Directory]::Exists($lp)) { [void][System.IO.Directory]::CreateDirectory($lp) }
+}
+
+function Move-FileLong {
+    param([string]$Source, [string]$Destination, [switch]$Force)
+    $s = ConvertTo-LongPath $Source
+    $d = ConvertTo-LongPath $Destination
+    if ($Force -and [System.IO.File]::Exists($d)) { [System.IO.File]::Delete($d) }
+    [System.IO.File]::Move($s, $d)
+}
+
+function Remove-FileLong {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return }
+    $lp = ConvertTo-LongPath $Path
+    if ([System.IO.File]::Exists($lp)) { [System.IO.File]::Delete($lp) }
 }
 
 # ---------------------------------------------------------------- 稀疏文件
