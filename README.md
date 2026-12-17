@@ -80,30 +80,30 @@
 
 下载安装 **Node.js 18 LTS 或更新版本**（<https://nodejs.org/zh-cn/download> ，选 Windows 安装包一路“下一步”）。Windows 10/11 自带 PowerShell 5.1；再准备一块放缓存的大磁盘（建议 ≥ 500 GB 空闲）。
 
-### 第 2 步：下载仓库，双击安装向导
+### 第 2 步：下载仓库并启动控制台
 
 ```powershell
 git clone https://github.com/JarvisHsu/reelcache.git D:\reelcache
 ```
 
-打开 `D:\reelcache\scripts`，**双击 `setup-windows.cmd`**（不要直接在压缩包里点，请先解压/克隆）。接下来跟着提示按回车就行：
+打开 `D:\reelcache\scripts`，**双击 `start-console.cmd`**（这个黑窗口保持开着；不要直接在压缩包里点，请先解压/克隆）。
 
-1. 输入 AList 地址（默认 `http://127.0.0.1:5244`）、管理员账号密码（输入密码时不显示）；
-2. 向导列出 AList 已有挂载，选一个片源挂载（如 `/quark`）并自动验证能列出文件；
-3. 选缓存目录（默认 `D:\MediaCache`），自动创建 `content` / `state` / `parts`；
-4. 如果 AList 里还没有指向缓存目录的本地挂载，会询问自动创建（默认 `/★本地缓存★`，电视靠它播放本地副本）；
-5. 询问是否安装开机自启的下载守护进程（会弹一次 UAC，点“是”，想省事就按回车同意）；
-6. 最后自动运行自检并打印下一步。
+### 第 3 步：浏览器里的安装向导（白屏引导）
 
-向导会以 **UTF-8 无 BOM** 写出 `alist.credentials.json`、`cache-config.json`（已存在的会先备份为 `.bak-时间`），不打印密码。也可以非交互运行（见 `scripts\setup-windows.ps1` 的参数，如 `-HomeDir -AlistBase -AlistUser -AlistPassword -SourceMount -CacheMount -CacheRoot -CreateCacheMount -SkipInstall -NonInteractive`）。
+浏览器打开 `http://127.0.0.1:8088`。第一次访问会自动跳到 **安装向导** 页面，跟着点就行：
 
-### 第 3 步：启动控制台
+1. **连接 AList**：填地址（默认 `http://127.0.0.1:5244`）、管理员账号密码 → 点「测试连接并读取挂载」；
+2. **选片源挂载**：点选网盘挂载（如 `/quark`），页面会检查能否列出文件；
+3. **缓存目录与本地挂载**：填缓存目录（默认 `D:\MediaCache`，自动创建 `content/state/parts`）和本地挂载名（默认 `/★本地缓存★`）；AList 里没有该本地挂载时已默认勾选自动创建（Local 驱动指向缓存目录）；
+4. 点「保存配置并进入控制台」。之后片库若为空，点标题右侧的 **「重建索引」**（首次也会自动建，进度显示在标题旁）；片库只显示“大到值得缓存”的：电影 ≥ 40 GB、剧集单集 ≥ 10 GB。
 
-**双击 `scripts\start-console.cmd`**（这个黑窗口保持开着），浏览器打开 `http://127.0.0.1:8088`。
+向导会以 **UTF-8 无 BOM** 写出 `alist.credentials.json`、`cache-config.json`（已存在的会先备份为 `.bak-时间`），不打印密码；已配置过时可再次访问 `http://127.0.0.1:8088/setup` 修改（密码留空表示不修改）。
 
-- 片库若为空：点标题右侧的 **「重建索引」**（首次启动也会自动建，进度显示在标题旁）。
-- 片库只显示“大到值得缓存”的：电影 ≥ 40 GB、剧集单集 ≥ 10 GB。
-- 以后随时可双击 `scripts\doctor.cmd` 自检；看下载进度、暂停、取消、立即下载都在控制台里。
+> 想装成**开机自启的下载守护**（可选）：在管理员 PowerShell 里运行
+> `powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1`
+>
+> 也可以改用命令行向导一次性完成（含装计划任务）：**双击 `setup-windows.cmd`** 按提示回车，支持非交互参数 `-HomeDir -AlistBase -AlistUser -AlistPassword -SourceMount -CacheMount -CacheRoot -CreateCacheMount -SkipInstall -NonInteractive`。
+> 随时可双击 `scripts\doctor.cmd` 自检。
 
 ### 开始使用
 

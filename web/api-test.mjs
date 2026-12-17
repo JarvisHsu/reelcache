@@ -44,6 +44,11 @@ ok('/api/index/status 200 且字段齐全', stIdx.status === 200 && stIdx.json &
   `indexing=${stIdx.json && stIdx.json.indexing} videos=${stIdx.json && stIdx.json.videos}`);
 const libProbe = await call('GET', '/api/library?limit=1');
 ok('/api/library 带索引元信息', libProbe.status === 200 && libProbe.json && typeof libProbe.json.indexing === 'boolean' && !!libProbe.json.progress && 'builtAt' in libProbe.json);
+const setupSt = await call('GET', '/api/setup/status');
+ok('/api/setup/status 200 且含 configured', setupSt.status === 200 && setupSt.json && setupSt.json.ok === true && typeof setupSt.json.configured === 'boolean' && Array.isArray(setupSt.json.missing));
+const setupPage = await fetch(BASE + '/setup');
+const setupText = await setupPage.text();
+ok('GET /setup 白屏向导页', setupPage.status === 200 && /安装向导/.test(setupText) && /api\/setup\/apply/.test(setupText), 'HTTP ' + setupPage.status);
 
 for (const u of ['/', '/lite', '/manifest.webmanifest', '/sw.js', '/icon-192.png', '/icon-512.png']) {
   const r = await fetch(BASE + u);

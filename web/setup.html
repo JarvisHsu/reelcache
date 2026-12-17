@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0c10">
+<title>Reelcache · 安装向导</title>
+<style>
+  :root{
+    --bg:#0a0c10; --surface:#141922; --surface2:#1c2230; --line:#262e3c;
+    --text:#e8ecf3; --dim:#9aa6ba; --faint:#6b7688;
+    --accent:#5b9dff; --ok:#3fd07d; --warn:#f0b429; --bad:#ff7b72;
+  }
+  *{box-sizing:border-box}
+  html{background:var(--bg)}
+  body{margin:0;background:var(--bg);color:var(--text);min-height:100vh;min-height:100dvh;
+    font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;padding:0 0 60px}
+  button{font:inherit;cursor:pointer}
+  input{font:inherit}
+  .wrap{max-width:760px;margin:0 auto;padding:0 20px}
+  header{padding:34px 0 10px}
+  .brand{font-size:22px;font-weight:700;letter-spacing:.3px}
+  .brand small{color:var(--dim);font-weight:400;font-size:13px;margin-left:10px}
+  .lead{color:var(--dim);font-size:13.5px;margin:10px 0 0}
+  .notice{background:#132437;border:1px solid #2b4a6e;color:#b9d4f5;border-radius:10px;padding:10px 14px;margin:16px 0 0;font-size:13px}
+  .notice a{color:var(--accent)}
+  .step{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:20px 22px;margin:18px 0}
+  .step-head{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+  .num{width:24px;height:24px;border-radius:50%;background:var(--surface2);border:1px solid var(--line);
+    display:inline-flex;align-items:center;justify-content:center;font-size:12px;color:var(--dim);flex:none}
+  .step.on .num{background:#17325a;border-color:#2f6ab0;color:#cfe3ff}
+  .step h2{font-size:15px;margin:0;font-weight:650}
+  .step h2 small{font-weight:400;color:var(--faint);font-size:12px;margin-left:8px}
+  label{display:block;font-size:12.5px;color:var(--dim);margin:12px 0 5px}
+  input[type=text],input[type=password]{width:100%;background:var(--surface2);border:1px solid var(--line);
+    color:var(--text);border-radius:9px;padding:10px 12px;outline:none}
+  input[type=text]:focus,input[type=password]:focus{border-color:#3f6fa8}
+  .row{display:flex;gap:12px;flex-wrap:wrap}
+  .row > div{flex:1 1 220px;min-width:0}
+  .btn{background:transparent;border:1px solid #2b3444;color:#c4d0e2;border-radius:9px;padding:9px 16px;
+    transition:border-color .15s,color .15s,background .15s}
+  .btn:hover{border-color:#40506a;color:var(--text)}
+  .btn.primary{background:#2b6fd6;border-color:#3d82ea;color:#fff;font-weight:600}
+  .btn.primary:hover{background:#3a7ee6}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+  .actions{display:flex;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap}
+  .hint{font-size:12.5px;color:var(--faint);margin-top:8px}
+  .msg{font-size:13px;margin-top:12px;display:none;border-radius:9px;padding:9px 12px}
+  .msg.show{display:block}
+  .msg.ok{background:#0e261a;border:1px solid #235a3c;color:#9be4ba}
+  .msg.err{background:#2b1416;border:1px solid #5d2a2f;color:#ffb3ad}
+  .msg.warn{background:#2a2210;border:1px solid #5e4b1b;color:#f3d284}
+  .mounts{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin-top:10px}
+  .mount{border:1px solid var(--line);background:var(--surface2);border-radius:11px;padding:10px 12px;cursor:pointer;display:block;position:relative}
+  .mount:hover{border-color:#3a4b66}
+  .mount.sel{border-color:#3f82ea;background:#142542}
+  .mount.off{opacity:.55;cursor:not-allowed}
+  .mount b{display:block;font-size:13.5px;word-break:break-all}
+  .mount span{display:block;font-size:11.5px;color:var(--faint);margin-top:3px}
+  .mount .badge{display:inline-block;margin-right:6px;padding:1px 6px;border-radius:5px;background:#1b2433;border:1px solid #2b374a;color:var(--dim);font-size:11px}
+  .mount .badge.ok{color:#8fe0b0;border-color:#27563c}
+  .mount .badge.bad{color:#ffb0aa;border-color:#5a2c30}
+  .check{display:flex;align-items:flex-start;gap:8px;margin-top:14px;font-size:13px;color:var(--dim);cursor:pointer}
+  .check input{margin-top:3px}
+  .summary{background:var(--surface2);border:1px solid var(--line);border-radius:11px;padding:12px 14px;font-size:13px;line-height:1.9}
+  .summary b{color:var(--text);font-weight:600}
+  .summary span{color:var(--dim)}
+  .foot{color:var(--faint);font-size:12px;text-align:center;margin-top:20px}
+  @media (max-width:560px){ .step{padding:16px} .wrap{padding:0 14px} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">Reelcache · 影仓<small>安装向导</small></div>
+    <p class="lead">第一次使用？按下面 3 步填好就能用。所有设置都会写入本机的 <code>cache-config.json</code> 与 <code>alist.credentials.json</code>（UTF-8 无 BOM，旧文件自动备份）。</p>
+    <div id="configured-note" class="notice" style="display:none">
+      这台机器已经配置过了；下面显示的是现有配置（密码不回显，留空表示不修改）。保存会覆盖当前配置，并自动备份旧文件。想直接使用请 <a href="/">返回控制台</a>。
+    </div>
+  </header>
+
+  <!-- 第 1 步 -->
+  <section class="step on" id="s1">
+    <div class="step-head"><span class="num">1</span><h2>连接 AList<small>需要 AList 已经在运行，并且片源挂载（如夸克TV）已能列出文件</small></h2></div>
+    <div class="row">
+      <div>
+        <label for="baseUrl">AList 地址</label>
+        <input type="text" id="baseUrl" placeholder="http://127.0.0.1:5244" autocomplete="off">
+      </div>
+      <div>
+        <label for="username">AList 管理员账号</label>
+        <input type="text" id="username" placeholder="admin" autocomplete="off">
+      </div>
+    </div>
+    <label for="password">AList 密码 <span id="pw-hint" style="color:var(--faint)"></span></label>
+    <input type="password" id="password" placeholder="输入 AList 管理员密码" autocomplete="off">
+    <div class="actions">
+      <button class="btn primary" id="btn-test">测试连接并读取挂载</button>
+      <span class="hint" id="test-hint" style="margin:0"></span>
+    </div>
+    <div class="msg" id="test-msg"></div>
+    <div id="mount-wrap" style="display:none">
+      <label style="margin-top:18px">选择片源挂载（放电影/剧集的网盘目录）</label>
+      <div class="mounts" id="mounts"></div>
+      <div class="msg" id="source-msg"></div>
+    </div>
+  </section>
+
+  <!-- 第 2 步 -->
+  <section class="step" id="s2">
+    <div class="step-head"><span class="num">2</span><h2>缓存目录与本地挂载<small>电影会提前下载到本机，电视从本地缓存播放</small></h2></div>
+    <label for="cacheRoot">缓存目录 <span style="color:var(--faint)">（需要较大空闲空间，如 D:\MediaCache；会自动创建 content / state / parts）</span></label>
+    <input type="text" id="cacheRoot" placeholder="D:\MediaCache" autocomplete="off">
+    <div class="hint" id="content-preview"></div>
+    <label for="cacheMount">本地缓存挂载名 <span style="color:var(--faint)">（AList 里代表本地缓存的路径，电视端用它看本地副本）</span></label>
+    <input type="text" id="cacheMount" placeholder="/★本地缓存★" autocomplete="off">
+    <div class="hint" id="cache-mount-hint"></div>
+    <label class="check"><input type="checkbox" id="createCacheMount" checked> AList 里还没有这个本地缓存挂载时，自动通过 AList 管理接口创建（Local 驱动指向缓存目录）</label>
+  </section>
+
+  <!-- 第 3 步 -->
+  <section class="step" id="s3">
+    <div class="step-head"><span class="num">3</span><h2>保存并进入控制台</h2></div>
+    <div class="summary" id="summary">请先完成第 1 步的连接测试。</div>
+    <div class="actions">
+      <button class="btn primary" id="btn-save" disabled>保存配置并进入控制台</button>
+      <span class="hint" id="save-hint" style="margin:0"></span>
+    </div>
+    <div class="msg" id="save-msg"></div>
+  </section>
+
+  <div class="foot">Reelcache · 影仓 · 配置写入本机，不会上传到第三方</div>
+</div>
+
+<script>
+'use strict';
+const $ = (s) => document.querySelector(s);
+const state = {
+  configured: false,
+  storages: [],
+  sourceMount: '',
+  testOk: false,
+  testing: false,
+  saving: false,
+};
+
+function showMsg(id, kind, text) {
+  const el = $(id);
+  if (!el) return;
+  if (!text) { el.className = 'msg'; el.textContent = ''; return; }
+  el.className = 'msg show ' + kind;
+  el.textContent = text;
+}
+
+async function api(url, opts) {
+  const r = await fetch(url, Object.assign({ cache: 'no-store' }, opts || {}));
+  const text = await r.text();
+  let j = null;
+  try { j = JSON.parse(text); } catch (e) { throw new Error('服务返回异常（HTTP ' + r.status + '）'); }
+  return j;
+}
+
+function joinDir(root) {
+  const r = String(root || '').trim().replace(/[\\/]+$/, '');
+  return r + (r.includes('/') && !r.includes('\\') ? '/content' : '\\content');
+}
+function refreshPreview() {
+  const root = $('#cacheRoot').value.trim();
+  $('#content-preview').textContent = root ? ('视频会存到：' + joinDir(root) + '；状态与日志在 state 目录') : '';
+  updateSummary();
+  updateCacheMountHint();
+}
+function selMount(path) {
+  state.sourceMount = path;
+  renderMounts();
+  checkSource(path);
+}
+
+function renderMounts() {
+  const box = $('#mounts');
+  box.innerHTML = '';
+  const usable = (state.storages || []).filter((s) => s.mount_path && s.mount_path !== '/');
+  if (!usable.length) {
+    box.innerHTML = '<div class="hint">AList 里还没有可用的存储挂载。请先在 AList 管理页把网盘（如夸克TV）挂载好并完成授权，再回来点“测试连接”。</div>';
+    return;
+  }
+  for (const s of usable) {
+    const isLocal = s.driver === 'Local';
+    const bad = s.disabled || (s.status && s.status !== 'work');
+    const d = document.createElement('div');
+    d.className = 'mount' + (state.sourceMount === s.mount_path ? ' sel' : '') + (bad ? ' off' : '');
+    const b = document.createElement('b');
+    b.textContent = s.mount_path;
+    const sp = document.createElement('span');
+    const badge = document.createElement('i');
+    badge.className = 'badge ' + (bad ? 'bad' : 'ok');
+    badge.style.fontStyle = 'normal';
+    badge.textContent = s.driver || '?';
+    sp.appendChild(badge);
+    sp.appendChild(document.createTextNode(s.disabled ? '已禁用' : (s.status || '未知状态')));
+    if (isLocal && s.root_folder_path) {
+      const rp = document.createElement('span');
+      rp.textContent = '→ ' + s.root_folder_path;
+      d.appendChild(b); d.appendChild(sp); d.appendChild(rp);
+    } else {
+      d.appendChild(b); d.appendChild(sp);
+    }
+    if (isLocal) {
+      d.title = '本地存储挂载：一般不是片源，请选网盘挂载';
+      d.onclick = () => { if (!bad) { showMsg('#source-msg', 'warn', '这是本地缓存挂载（Local），不是片源。请选择网盘挂载，例如 /quark。'); } };
+    } else if (bad) {
+      d.title = s.status || '不可用';
+      d.onclick = () => showMsg('#source-msg', 'err', '这个挂载当前不可用（' + (s.disabled ? '已禁用' : s.status) + '）。请先在 AList 管理页把它启用并完成授权。');
+    } else {
+      d.onclick = () => { showMsg('#source-msg', '', ''); selMount(s.mount_path); };
+    }
+    box.appendChild(d);
+  }
+}
+
+async function checkSource(path) {
+  state.testOk = false;
+  showMsg('#source-msg', '', '');
+  updateSummary();
+  if (!path) return;
+  showMsg('#source-msg', 'warn', '正在检查挂载 ' + path + ' 能否列出文件…');
+  try {
+    const j = await api('/api/setup/test-alist', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ baseUrl: $('#baseUrl').value.trim(), username: $('#username').value.trim(), password: $('#password').value, sourceMount: path }),
+    });
+    if (!j.ok) { showMsg('#source-msg', 'err', j.error || '检查失败'); return; }
+    if (j.source && j.source.ok) {
+      state.testOk = true;
+      showMsg('#source-msg', 'ok', '片源挂载 ' + path + ' 可用（根目录 ' + j.source.count + ' 项）');
+    } else {
+      const s = j.source || {};
+      showMsg('#source-msg', 'err', '片源挂载 ' + path + ' 不可用：' + (s.error || '未知错误') + (s.hint ? '。' + s.hint : ''));
+    }
+  } catch (e) { showMsg('#source-msg', 'err', '检查失败：' + e.message); }
+  updateSummary();
+}
+
+async function testAlist() {
+  if (state.testing) return;
+  const baseUrl = $('#baseUrl').value.trim();
+  const username = $('#username').value.trim();
+  if (!baseUrl) { showMsg('#test-msg', 'err', '请先填写 AList 地址'); return; }
+  if (!username) { showMsg('#test-msg', 'err', '请填写 AList 管理员账号'); return; }
+  state.testing = true;
+  $('#btn-test').disabled = true;
+  showMsg('#test-msg', '', '');
+  try {
+    const j = await api('/api/setup/test-alist', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ baseUrl, username, password: $('#password').value }),
+    });
+    if (!j.ok) { showMsg('#test-msg', 'err', j.error || '连接失败'); return; }
+    state.storages = j.storages || [];
+    showMsg('#test-msg', 'ok', '连接成功，读取到 ' + state.storages.filter((s) => s.mount_path && s.mount_path !== '/').length + ' 个挂载');
+    $('#mount-wrap').style.display = '';
+    renderMounts();
+    if (!state.sourceMount) {
+      const cur = $('#sourceMountHidden') ? '' : '';
+      const fromCfg = state.savedSourceMount || '';
+      if (fromCfg && state.storages.some((s) => s.mount_path === fromCfg)) { selMount(fromCfg); }
+      else {
+        const first = state.storages.find((s) => s.mount_path && s.mount_path !== '/' && s.driver !== 'Local' && !s.disabled && (!s.status || s.status === 'work'));
+        if (first) selMount(first.mount_path);
+      }
+    }
+    updateCacheMountHint();
+  } catch (e) {
+    showMsg('#test-msg', 'err', '连接失败：' + e.message);
+  } finally {
+    state.testing = false;
+    $('#btn-test').disabled = false;
+    updateSummary();
+  }
+}
+
+function cacheMountExists() {
+  const cm = $('#cacheMount').value.trim();
+  const st = (state.storages || []).find((s) => s.mount_path === cm);
+  if (!st) return null;
+  return st;
+}
+function updateCacheMountHint() {
+  const st = cacheMountExists();
+  const cm = $('#cacheMount').value.trim();
+  const root = $('#cacheRoot').value.trim();
+  const content = root ? joinDir(root) : '';
+  if (!st) {
+    $('#cache-mount-hint').textContent = 'AList 里还没有 ' + (cm || '该挂载') + '；保存时会按勾选自动创建为 Local 存储 → ' + (content || '缓存目录');
+  } else if (st.driver !== 'Local') {
+    $('#cache-mount-hint').textContent = '注意：AList 里的 ' + cm + ' 已被 ' + st.driver + ' 占用，请换一个挂载名（如 /local-cache）。';
+  } else if (st.root_folder_path && content && st.root_folder_path.replace(/[\\/]+$/, '').toLowerCase() !== content.replace(/[\\/]+$/, '').toLowerCase()) {
+    $('#cache-mount-hint').textContent = '注意：AList 里的 ' + cm + ' 指向 ' + st.root_folder_path + '，与当前缓存目录不一致，保存会提示错误。';
+  } else {
+    $('#cache-mount-hint').textContent = 'AList 里已有本地缓存挂载 ' + cm + ' → ' + st.root_folder_path + '，不会重复创建。';
+  }
+}
+
+function updateSummary() {
+  const box = $('#summary');
+  const root = $('#cacheRoot').value.trim();
+  const cm = $('#cacheMount').value.trim();
+  const btn = $('#btn-save');
+  if (!state.testOk || !state.sourceMount) {
+    box.innerHTML = '请先在第 1 步测试连接并选择片源挂载。';
+    btn.disabled = true;
+    return;
+  }
+  if (!root || !cm) { box.innerHTML = '请填写缓存目录和本地缓存挂载名。'; btn.disabled = true; return; }
+  box.innerHTML = '';
+  const rows = [
+    ['AList 地址', $('#baseUrl').value.trim()],
+    ['AList 账号', $('#username').value.trim()],
+    ['片源挂载', state.sourceMount],
+    ['缓存目录', root + '（视频：' + joinDir(root) + '）'],
+    ['本地缓存挂载', cm],
+    ['开机自启（可选）', '保存后可用管理员 PowerShell 运行 scripts\\install-windows.ps1 安装下载守护'],
+  ];
+  for (const [k, v] of rows) {
+    const line = document.createElement('div');
+    const a = document.createElement('span'); a.textContent = k + '：';
+    const b = document.createElement('b'); b.textContent = v;
+    line.appendChild(a); line.appendChild(b);
+    box.appendChild(line);
+  }
+  btn.disabled = state.saving;
+}
+
+async function saveSetup() {
+  if (state.saving) return;
+  state.saving = true;
+  $('#btn-save').disabled = true;
+  showMsg('#save-msg', '', '');
+  $('#save-hint').textContent = '正在保存…';
+  try {
+    const j = await api('/api/setup/apply', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        baseUrl: $('#baseUrl').value.trim(),
+        username: $('#username').value.trim(),
+        password: $('#password').value,
+        sourceMount: state.sourceMount,
+        cacheMount: $('#cacheMount').value.trim(),
+        cacheRoot: $('#cacheRoot').value.trim(),
+        createCacheMount: $('#createCacheMount').checked,
+      }),
+    });
+    if (!j.ok) {
+      showMsg('#save-msg', 'err', (j.error || '保存失败') + (j.needCacheMount ? '（勾选第 2 步的“自动创建”后重试）' : ''));
+      $('#save-hint').textContent = '';
+      state.saving = false;
+      updateSummary();
+      return;
+    }
+    showMsg('#save-msg', 'ok', '保存成功' + (j.createdCacheMount ? '（已在 AList 创建本地缓存挂载）' : '') + '，正在进入控制台…');
+    $('#save-hint').textContent = '';
+    setTimeout(() => { location.href = '/'; }, 700);
+  } catch (e) {
+    showMsg('#save-msg', 'err', '保存失败：' + e.message);
+    $('#save-hint').textContent = '';
+    state.saving = false;
+    updateSummary();
+  }
+}
+
+(async function init() {
+  $('#btn-test').onclick = testAlist;
+  $('#btn-save').onclick = saveSetup;
+  $('#password').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); testAlist(); } });
+  for (const id of ['#cacheRoot', '#cacheMount']) $(id).addEventListener('input', () => { refreshPreview(); updateSummary(); });
+  $('#createCacheMount').addEventListener('change', updateCacheMountHint);
+  try {
+    const st = await api('/api/setup/status');
+    state.configured = !!st.configured;
+    state.savedSourceMount = (st.values && st.values.sourceMount) || '';
+    if (state.configured) {
+      $('#configured-note').style.display = '';
+      $('#pw-hint').textContent = '（已保存密码，留空表示不修改）';
+    }
+    $('#baseUrl').value = (st.values && st.values.alistBase) || 'http://127.0.0.1:5244';
+    $('#username').value = st.alistUser || 'admin';
+    $('#cacheRoot').value = (st.values && st.values.cacheRoot) || 'D:\\MediaCache';
+    $('#cacheMount').value = (st.values && st.values.cacheMount) || '/★本地缓存★';
+    refreshPreview();
+    if (state.configured) {
+      await testAlist();   // 复用已保存凭据读取挂载列表
+    } else if (st.errors && st.errors.length) {
+      showMsg('#test-msg', 'warn', '检测到已有配置文件但有问题：' + st.errors.join('；') + '。可以重新填写并保存修复。');
+    }
+  } catch (e) {
+    showMsg('#test-msg', 'err', '读取配置状态失败：' + e.message);
+  }
+})();
+</script>
+</body>
+</html>

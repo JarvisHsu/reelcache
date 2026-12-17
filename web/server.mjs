@@ -39,6 +39,122 @@ function writeJson(p, obj) {
   fs.renameSync(tmp, p);
 }
 
+// ---------------------------------------------------------------- 安装向导（白屏引导页）
+const SETUP_KEYS = ['cacheRoot', 'contentDir', 'stateDir', 'alistBase', 'sourceMount', 'cacheMount'];
+
+function setupState() {
+  const out = {
+    configured: false, missing: [], errors: [], values: {}, alistUser: '',
+    configPath: CONFIG_PATH, credPath: CRED_PATH,
+  };
+  let cfg = null; let cred = null;
+  if (!fs.existsSync(CONFIG_PATH)) out.missing.push('cache-config.json');
+  else {
+    try { cfg = loadConfig(); }
+    catch (e) { out.errors.push('cache-config.json 解析失败：' + e.message); }
+  }
+  if (cfg) {
+    const miss = SETUP_KEYS.filter((k) => !cfg[k]);
+    for (const k of miss) out.missing.push('cache-config.json:' + k);
+    out.values = {
+      cacheRoot: cfg.cacheRoot || '', contentDir: cfg.contentDir || '', stateDir: cfg.stateDir || '',
+      alistBase: cfg.alistBase || '', sourceMount: cfg.sourceMount || '', cacheMount: cfg.cacheMount || '',
+      alistLog: cfg.alistLog || '',
+    };
+  }
+  if (!fs.existsSync(CRED_PATH)) out.missing.push('alist.credentials.json');
+  else {
+    try { cred = JSON.parse(fs.readFileSync(CRED_PATH, 'utf8')); }
+    catch (e) { out.errors.push('alist.credentials.json 解析失败：' + e.message); }
+  }
+  if (cred) {
+    for (const k of ['BaseUrl', 'Username', 'Password']) {
+      if (!cred[k]) out.missing.push('alist.credentials.json:' + k);
+    }
+    out.alistUser = String(cred.Username || '');
+    if (!out.values.alistBase) out.values.alistBase = String(cred.BaseUrl || '');
+  }
+  out.configured = out.missing.length === 0 && out.errors.length === 0;
+  return { out, cfg, cred };
+}
+
+function setupPublicState(st) {
+  return {
+    ok: true,
+    configured: st.out.configured,
+    missing: st.out.missing,
+    errors: st.out.errors,
+    values: st.out.values,
+    alistUser: st.out.alistUser,
+    platform: process.platform,
+    node: process.version,
+  };
+}
+
+function setupCredInput(body, cred) {
+  const baseUrl = String((body && body.baseUrl) || '').trim().replace(/\/+$/, '');
+  const username = String((body && body.username) || '').trim();
+  let password = String((body && body.password) || '');
+  if (!password && cred && cred.Password && String(cred.BaseUrl || '').trim().replace(/\/+$/, '') === baseUrl && String(cred.Username || '') === username) {
+    password = String(cred.Password);
+  }
+  if (!baseUrl) throw new Error('请填写 AList 地址');
+  if (!/^https?:\/\//i.test(baseUrl)) throw new Error('AList 地址要以 http:// 或 https:// 开头');
+  if (!username) throw new Error('请填写 AList 用户名');
+  if (!password) throw new Error('请填写 AList 密码');
+  return { baseUrl, username, password };
+}
+
+async function fetchSetup(url, opts = {}, timeoutMs = 12000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try { return await fetch(url, { ...opts, signal: ctrl.signal }); }
+  catch (e) {
+    if (e && e.name === 'AbortError') throw new Error('请求超时（' + Math.round(timeoutMs / 1000) + ' 秒）');
+    throw new Error(String((e && e.message) || e));
+  } finally { clearTimeout(timer); }
+}
+
+async function setupAlistLogin(baseUrl, username, password) {
+  let r;
+  try {
+    r = await fetchSetup(baseUrl + '/api/auth/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+  } catch (e) { throw new Error('连不上 AList（' + baseUrl + '）：' + e.message + '。请确认 AList 已启动、地址端口正确。'); }
+  let j; try { j = await r.json(); } catch { throw new Error('AList 返回的不是 JSON（HTTP ' + r.status + '）'); }
+  if (!j || j.code !== 200 || !j.data || !j.data.token) {
+    throw new Error('AList 登录失败：' + ((j && j.message) || ('HTTP ' + r.status)) + '（确认账号是 AList 管理员且密码正确）');
+  }
+  const token = j.data.token;
+  let storages = [];
+  try {
+    const sr = await fetchSetup(baseUrl + '/api/admin/storage/list', { headers: { authorization: token } }, 12000);
+    const sj = await sr.json();
+    if (sj && sj.code === 200 && sj.data && Array.isArray(sj.data.content)) storages = sj.data.content;
+  } catch { /* 列表失败不阻塞登录 */ }
+  return { token, storages };
+}
+
+function setupStorageSummary(s) {
+  let rootFolder = '';
+  if (s.driver === 'Local') {
+    try {
+      const a = typeof s.addition === 'string' ? JSON.parse(s.addition) : (s.addition || {});
+      rootFolder = String(a.root_folder_path || '');
+    } catch { /* ignore */ }
+  }
+  return {
+    id: s.id,
+    mount_path: String(s.mount_path || ''),
+    driver: String(s.driver || ''),
+    status: String(s.status || '').split('\n')[0],
+    disabled: !!s.disabled,
+    root_folder_path: rootFolder,
+  };
+}
+
 function log(...args) {
   const line = `[${new Date().toISOString()}] ${args.join(' ')}`;
   try {
@@ -869,7 +985,174 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // ---- 白屏安装向导 API ----
+    if (req.method === 'GET' && url.pathname === '/api/setup/status') {
+      return sendJson(res, 200, setupPublicState(setupState()));
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/setup/test-alist') {
+      const body = await readBody(req);
+      try {
+        const st = setupState();
+        const credIn = setupCredInput(body, st.cred);
+        const login = await setupAlistLogin(credIn.baseUrl, credIn.username, credIn.password);
+        const storages = login.storages.map(setupStorageSummary).filter((s) => s.mount_path);
+        let source = null;
+        const src = String(body.sourceMount || '').trim();
+        if (src) {
+          if (!src.startsWith('/')) {
+            source = { ok: false, error: '片源挂载路径要以 / 开头' };
+          } else {
+            try {
+              const lr = await fetchSetup(credIn.baseUrl + '/api/fs/list', {
+                method: 'POST', headers: { 'content-type': 'application/json', authorization: login.token },
+                body: JSON.stringify({ path: src, password: '', page: 1, per_page: 20 }),
+              }, 25000);
+              const lj = await lr.json();
+              if (lj && lj.code === 200 && lj.data) source = { ok: true, count: (lj.data.content || []).length };
+              else {
+                const msg = String((lj && lj.message) || ('HTTP ' + lr.status));
+                let hint = '请确认该挂载已在 AList 中配置好并能列出文件';
+                if (/need verify|verify/i.test(msg)) hint = '夸克TV 尚未完成授权：在 AList 管理页点该存储的“禁用→启用”完成扫码（不要点编辑页保存）';
+                if (/设备数超限/.test(msg)) hint = '夸克TV 设备数超限：在手机夸克 App 登录设备管理解绑旧 TV 设备后重试';
+                source = { ok: false, error: msg, hint };
+              }
+            } catch (e) { source = { ok: false, error: '读取片源目录失败：' + e.message }; }
+          }
+        }
+        return sendJson(res, 200, { ok: true, baseUrl: credIn.baseUrl, storages, source });
+      } catch (e) {
+        return sendJson(res, 200, { ok: false, error: String((e && e.message) || e) });
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/setup/apply') {
+      const body = await readBody(req);
+      try {
+        const st = setupState();
+        const credIn = setupCredInput(body, st.cred);
+        const sourceMount = String(body.sourceMount || '').trim();
+        const cacheMount = String(body.cacheMount || '').trim() || '/★本地缓存★';
+        const cacheRootRaw = String(body.cacheRoot || '').trim();
+        const createCacheMount = !!body.createCacheMount;
+        if (!sourceMount.startsWith('/')) throw new Error('请选择片源挂载（以 / 开头）');
+        if (!cacheMount.startsWith('/')) throw new Error('本地缓存挂载名要以 / 开头');
+        if (!cacheRootRaw) throw new Error('请填写缓存目录');
+        const cacheRoot = path.resolve(cacheRootRaw);
+        const rootParsed = path.parse(cacheRoot);
+        const rootOnly = rootParsed.root.replace(/[\\/]+$/, '').toLowerCase();
+        if (cacheRoot.replace(/[\\/]+$/, '').toLowerCase() === rootOnly) throw new Error('缓存目录不能直接用磁盘根目录，请填如 D:\\MediaCache');
+        const contentDir = path.join(cacheRoot, 'content');
+        const stateDir = path.join(cacheRoot, 'state');
+        const partsDir = path.join(cacheRoot, 'parts');
+        for (const d of [cacheRoot, contentDir, stateDir, partsDir]) fs.mkdirSync(d, { recursive: true });
+        try { fs.accessSync(cacheRoot, fs.constants.W_OK); fs.accessSync(stateDir, fs.constants.W_OK); }
+        catch { throw new Error('缓存目录不可写：' + cacheRoot + '（换一个有写权限的目录）'); }
+
+        const login = await setupAlistLogin(credIn.baseUrl, credIn.username, credIn.password);
+
+        const lr = await fetchSetup(credIn.baseUrl + '/api/fs/list', {
+          method: 'POST', headers: { 'content-type': 'application/json', authorization: login.token },
+          body: JSON.stringify({ path: sourceMount, password: '', page: 1, per_page: 20 }),
+        }, 25000);
+        const lj = await lr.json();
+        if (!lj || lj.code !== 200) {
+          throw new Error('片源挂载 ' + sourceMount + ' 读取失败：' + String((lj && lj.message) || ('HTTP ' + lr.status)) + '。请确认 AList 已授权且能列出文件');
+        }
+
+        const normPath = (p) => String(p || '').replace(/[\\/]+$/, '').toLowerCase();
+        let cacheSt = login.storages.find((s) => String(s.mount_path) === cacheMount);
+        let createdCacheMount = false;
+        if (cacheSt) {
+          if (cacheSt.driver !== 'Local') throw new Error('AList 里的 ' + cacheMount + ' 已被 ' + cacheSt.driver + ' 驱动占用，请换个本地缓存挂载名（如 /local-cache）');
+          const sum = setupStorageSummary(cacheSt);
+          if (normPath(sum.root_folder_path) !== normPath(contentDir)) {
+            throw new Error('AList 里的 ' + cacheMount + ' 指向的不是 ' + contentDir + '（当前：' + (sum.root_folder_path || '空') + '）。请修改该 Local 存储的根文件夹路径，或换个挂载名重试');
+          }
+        } else {
+          if (!createCacheMount) {
+            return sendJson(res, 200, { ok: false, needCacheMount: true, error: 'AList 里还没有本地缓存挂载 ' + cacheMount + '，请勾选“自动创建”后重试' });
+          }
+          const addJson = JSON.stringify({
+            root_folder_path: contentDir, thumbnail: false, use_ffmpeg: false, thumb_cache_folder: '',
+            thumb_concurrency: '16', thumb_pixel: '320', video_thumb_pos: '20%', show_hidden: false, mkdir_perm: '755',
+          });
+          const bodyC = JSON.stringify({
+            mount_path: cacheMount, order: 0, remark: 'Reelcache local cache (auto setup)', cache_expiration: 30,
+            web_proxy: false, webdav_policy: 'native_proxy', down_proxy_url: '', down_proxy_sign: true,
+            extract_folder: 'front', enable_sign: false, driver: 'Local', order_by: 'name', order_direction: 'asc',
+            addition: addJson, status: 'work',
+          });
+          const cr = await fetchSetup(credIn.baseUrl + '/api/admin/storage/create', {
+            method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8', authorization: login.token },
+            body: Buffer.from(bodyC, 'utf8'),
+          }, 20000);
+          let cj = null; try { cj = await cr.json(); } catch { /* ignore */ }
+          if (!cj || cj.code !== 200) throw new Error('自动创建本地缓存挂载失败：' + String((cj && cj.message) || ('HTTP ' + cr.status)) + '。可稍后在 AList 管理页手动添加 Local 存储指向 ' + contentDir);
+          createdCacheMount = true;
+        }
+
+        const tplPath = path.join(__dirname, '..', 'examples', 'cache-config.example.json');
+        const cfg = readJson(tplPath, null);
+        if (!cfg) throw new Error('缺少模板 examples/cache-config.example.json，无法生成配置');
+        const prev = st.cfg || {};
+        cfg.cacheRoot = cacheRoot;
+        cfg.contentDir = contentDir;
+        cfg.stateDir = stateDir;
+        cfg.alistBase = credIn.baseUrl;
+        cfg.sourceMount = sourceMount;
+        cfg.cacheMount = cacheMount;
+        cfg.alistLog = prev.alistLog || '';
+        const driveLetter = (path.parse(contentDir).root.match(/^([A-Za-z]):/) || [null, ''])[1].toUpperCase();
+        cfg.contentRoots = [{ path: contentDir, drive: driveLetter, label: driveLetter ? (driveLetter + '盘') : '缓存', partsDir }];
+
+        const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+        for (const f of [CONFIG_PATH, CRED_PATH]) {
+          if (fs.existsSync(f)) { try { fs.copyFileSync(f, f + '.bak-' + stamp); } catch { /* 备份失败不阻塞 */ } }
+        }
+        const writeNoBom = (p, obj) => {
+          fs.mkdirSync(path.dirname(p), { recursive: true });
+          const tmp = p + '.tmp';
+          fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf8');
+          fs.renameSync(tmp, p);
+        };
+        writeNoBom(CRED_PATH, { BaseUrl: credIn.baseUrl, Username: credIn.username, Password: credIn.password });
+        writeNoBom(CONFIG_PATH, cfg);
+
+        // 让当前进程立即使用新配置
+        alistToken = null; alistTokenAt = 0;
+        sizeCache = {}; sizeCacheLoaded = false;
+        disksCache = { at: 0, data: [] };
+        indexBuiltAt = 0; indexStatus.error = null;
+        try { log('安装向导已保存配置: source=' + sourceMount + ' cache=' + cacheMount + ' root=' + cacheRoot + (createdCacheMount ? ' (新建本地挂载)' : '')); } catch { /* ignore */ }
+
+        return sendJson(res, 200, {
+          ok: true, configured: true,
+          values: { cacheRoot, contentDir, stateDir, alistBase: credIn.baseUrl, sourceMount, cacheMount },
+          createdCacheMount,
+        });
+      } catch (e) {
+        return sendJson(res, 200, { ok: false, error: String((e && e.message) || e) });
+      }
+    }
+
+    const setupInfo = setupState();
+    if (req.method === 'GET' && (url.pathname === '/setup' || url.pathname === '/setup.html')) {
+      let html = '';
+      try { html = fs.readFileSync(path.join(__dirname, 'setup.html'), 'utf8'); }
+      catch { html = '<h1>setup.html 缺失</h1>'; }
+      const buf = Buffer.from(html, 'utf8');
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': buf.length, 'cache-control': 'no-store' });
+      res.end(buf);
+      return;
+    }
+
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+      if (!setupInfo.out.configured) {
+        res.writeHead(302, { Location: '/setup', 'cache-control': 'no-store' });
+        res.end();
+        return;
+      }
       let html = '';
       try { html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8'); }
       catch { html = '<h1>index.html 缺失</h1>'; }
@@ -877,6 +1160,10 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': buf.length, 'cache-control': 'no-store' });
       res.end(buf);
       return;
+    }
+
+    if (!setupInfo.out.configured && url.pathname.startsWith('/api/') && url.pathname !== '/api/build') {
+      return sendJson(res, 503, { ok: false, needsSetup: true, error: '尚未完成安装向导' });
     }
 
     // ---- 片名自动翻译（DeepSeek）----
