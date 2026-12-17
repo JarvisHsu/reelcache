@@ -72,7 +72,7 @@
 | `REELCACHE_HOME` | 仓库根 | 配置与凭据所在目录 |
 | `REELCACHE_CONFIG` | `<home>/cache-config.json` | 配置文件 |
 | `REELCACHE_CREDENTIALS` | `<home>/alist.credentials.json` | 凭据文件 |
-| `REELCACHE_SYNC_TASK` | `AList-Cache-Sync` | 调度器触发的计划任务名 |
+| `REELCACHE_SYNC_TASK` | `Reelcache-Sync` | 调度器触发的计划任务名（仅用于覆盖，默认与 `install-windows.ps1` 创建的任务名一致） |
 | `DEEPSEEK_API_KEY` | 空 | 可选：片名中文翻译 |
 | `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | 可选 |
 | `DEEPSEEK_MODEL` | `deepseek-chat` | 可选 |
