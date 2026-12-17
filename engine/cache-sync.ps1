@@ -65,6 +65,8 @@ try {
     if ($runSec -le 0) { $runSec = [int]$cfg.runSecondsPerCycle }
 
     $catalog = Read-Catalog -Config $cfg
+    $fixedPaths = Repair-CatalogLocalPaths -Config $cfg -Catalog $catalog
+    if ($fixedPaths -gt 0) { Save-Catalog -Config $cfg -Catalog $catalog }
 
     # 快照「用户可改的字段」，写盘时用来判断这一轮期间用户有没有动过
     $script:catalogOriginal = @{}
@@ -175,6 +177,11 @@ try {
                 $mem.state = 'paused'
                 $mem.nextAttemptAt = $disk.nextAttemptAt
                 $mem.failCount = $disk.failCount
+            }
+            # 路径可能已被规范化迁移（去掉尾部点号等）或由其它进程更新：本地路径以磁盘为准，
+            # 避免本进程启动时的旧快照把已迁移的 localPath 覆盖回不可访问的旧路径。
+            if ($disk.PSObject.Properties.Name -contains 'localPath' -and -not [string]::IsNullOrWhiteSpace([string]$disk.localPath) -and [string]$disk.localPath -ne [string]$mem.localPath) {
+                $mem.localPath = [string]$disk.localPath
             }
             # 另一个并发下载进程已把该任务收尾：以磁盘的 done 为准，
             # 不能让本进程启动时的旧快照把它覆盖回 downloading。
@@ -381,7 +388,8 @@ try {
 
     # ------------------------------------------------ 5. 准备目标
     $vpath = $task.vpath
-    $finalPath = $task.localPath
+    $finalPath = ConvertTo-SafeLocalPath ([string]$task.localPath)
+    if ($finalPath -ne [string]$task.localPath) { $task.localPath = $finalPath }
     $hash = [System.BitConverter]::ToString(
         [System.Security.Cryptography.MD5]::Create().ComputeHash(
             [Text.Encoding]::UTF8.GetBytes($vpath))).Replace('-', '').ToLower()
@@ -404,7 +412,7 @@ try {
     if (-not (Test-Path -LiteralPath $partsDir)) { New-Item -ItemType Directory -Path $partsDir -Force | Out-Null }
     $partPath = Join-Path $partsDir ($hash + '.part')
     $finalDir = Split-Path -Parent $finalPath
-    Ensure-DirectoryLong $finalDir
+    # 最终目录不在这里创建：只有真正收尾（块齐/本轮结束）时才建，避免未完成任务留下空目录。
 
     if (Test-FileLong $finalPath) {
         $task.state = 'done'
@@ -609,6 +617,7 @@ try {
 
     if ($doneBytes -ge $totalSize) {
         # 所有块都齐了
+        Ensure-DirectoryLong $finalDir
         if (Test-FileLong $partPath) {
             if ((Get-FileLengthLong $partPath) -ne $totalSize) {
                 $fsx = New-Object System.IO.FileStream((ConvertTo-LongPath $partPath), [System.IO.FileMode]::Open,
@@ -860,6 +869,7 @@ try {
     }
 
     if ($finalBytes -ge $totalSize) {
+        Ensure-DirectoryLong $finalDir
         if (Test-FileLong $partPath) {
             if ((Get-FileLengthLong $partPath) -ne $totalSize) {
                 $fsx = New-Object System.IO.FileStream((ConvertTo-LongPath $partPath), [System.IO.FileMode]::Open,

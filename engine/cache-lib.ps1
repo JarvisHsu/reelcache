@@ -116,12 +116,45 @@ function Select-CacheRoot {
     if ($null -eq $best) { return [string]$Config.contentDir }
     return [string]$best.path
 }
+# 将单个路径段清洗成 Windows 可安全访问的名字。
+# 重点：去掉末尾空格和点——带尾点的目录（如 "AUDIO LIST ... P..."）虽可用 \\?\ 创建，
+# 但 AList(Go)/资源管理器/Win32 普通 API 会静默去掉尾点，导致目录打不开。
+function ConvertTo-WinSafeSegment {
+    param([string]$Segment)
+    if ($null -eq $Segment) { return '_' }
+    $s = [string]$Segment
+    $s = [regex]::Replace($s, '[<>:"/\\|\?\*\x00-\x1F]', '_')
+    $s = $s.TrimEnd(' ', '.')
+    if ($s -eq '' -or $s -eq '.' -or $s -eq '..') { return '_' }
+    $base = ($s -split '\.')[0]
+    if ($base -match '^(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$') { return ('_' + $s) }
+    return $s
+}
+
+# 清洗整条本地路径的每个路径段（保留盘符/UNC 根不变）。
+function ConvertTo-SafeLocalPath {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $Path }
+    $root = [System.IO.Path]::GetPathRoot($Path)
+    if ([string]::IsNullOrEmpty($root)) { return $Path }
+    $rest = $Path.Substring($root.Length)
+    $segs = @($rest -split '[\\/]+' | Where-Object { $_ -ne '' } | ForEach-Object { ConvertTo-WinSafeSegment $_ })
+    if ($segs.Count -eq 0) { return $Path }
+    return ($root.TrimEnd('\') + '\' + ($segs -join '\'))
+}
+
 function Get-CacheLocalPath {
     param($Config, [string]$VPath)
     $rel = ConvertTo-CacheRelPath -Config $Config -VPath $VPath
     if ($null -eq $rel -or $rel -eq '') { return $null }
     $root = Select-CacheRoot -Config $Config
-    $full = Join-Path $root ($rel -replace '/', '\')
+    $segs = @()
+    foreach ($seg in ($rel -split '/')) {
+        if ($seg -eq '') { continue }
+        $segs += (ConvertTo-WinSafeSegment $seg)
+    }
+    if ($segs.Count -eq 0) { return $null }
+    $full = Join-Path $root ($segs -join '\')
     # 给本地副本加后缀，否则电视上云端版和本地版同名，分不清在放哪个源
     $suffix = ' 【本地】'
     if ($Config.PSObject.Properties.Name -contains 'localNameSuffix') { $suffix = [string]$Config.localNameSuffix }
@@ -129,9 +162,61 @@ function Get-CacheLocalPath {
         $dir = Split-Path -Parent $full
         $name = [System.IO.Path]::GetFileNameWithoutExtension($full)
         $ext = [System.IO.Path]::GetExtension($full)
-        $full = Join-Path $dir ($name + $suffix + $ext)
+        $full = Join-Path $dir (ConvertTo-WinSafeSegment ($name + $suffix + $ext))
     }
     return $full
+}
+
+# 迁移已有 catalog 条目的 unsafe localPath（例如历史下载留下的尾部点号目录）：
+# 旧路径存在而新路径不存在时，用 \\?\ 把第一个不同的路径段（目录或文件）原地重命名，并更新条目。
+function Repair-CatalogLocalPaths {
+    param($Config, [hashtable]$Catalog)
+    $changed = 0
+    foreach ($k in @($Catalog.Keys)) {
+        $e = $Catalog[$k]
+        $old = [string]$e.localPath
+        if ([string]::IsNullOrWhiteSpace($old)) { continue }
+        $new = ConvertTo-SafeLocalPath $old
+        if ($new -eq $old) { continue }
+        $oldExists = Test-FileLong $old
+        $newExists = Test-FileLong $new
+        $ok = $false
+        if ($oldExists -and -not $newExists) {
+            $oRoot = [System.IO.Path]::GetPathRoot($old)
+            $nRoot = [System.IO.Path]::GetPathRoot($new)
+            $oSegs = @($old.Substring($oRoot.Length) -split '[\\/]+' | Where-Object { $_ -ne '' })
+            $nSegs = @($new.Substring($nRoot.Length) -split '[\\/]+' | Where-Object { $_ -ne '' })
+            $i = 0
+            while ($i -lt $oSegs.Count -and $i -lt $nSegs.Count -and $oSegs[$i] -ceq $nSegs[$i]) { $i++ }
+            if ($i -lt $oSegs.Count -and $i -lt $nSegs.Count) {
+                $oldPrefix = $oRoot.TrimEnd('\') + '\' + (($oSegs[0..$i]) -join '\')
+                $newPrefix = $nRoot.TrimEnd('\') + '\' + (($nSegs[0..$i]) -join '\')
+                try {
+                    Ensure-DirectoryLong (Split-Path -Parent $newPrefix)
+                    if ([System.IO.Directory]::Exists((ConvertTo-LongPath $oldPrefix))) {
+                        [System.IO.Directory]::Move((ConvertTo-LongPath $oldPrefix), (ConvertTo-LongPath $newPrefix))
+                        $ok = $true
+                    } elseif ([System.IO.File]::Exists((ConvertTo-LongPath $oldPrefix))) {
+                        Move-FileLong -Source $oldPrefix -Destination $newPrefix
+                        $ok = $true
+                    }
+                } catch {
+                    try { Write-CacheLog -Config $Config -Level 'WARN' -Message ("缓存路径迁移失败（保留旧路径）: {0} -> {1} :: {2}" -f $old, $new, $_.Exception.Message) } catch { }
+                }
+            }
+        } elseif ($newExists) {
+            $ok = $true
+        } else {
+            # 旧文件还没下载/已不存在：直接改用安全路径，后续下载会落到安全位置
+            $ok = $true
+        }
+        if ($ok) {
+            $e.localPath = $new
+            $changed++
+            try { Write-CacheLog -Config $Config -Message ("缓存路径规范化: {0} -> {1}" -f $old, $new) } catch { }
+        }
+    }
+    return $changed
 }
 
 # 反解：把本地文件名里的后缀去掉，映射回 /media 的原名
