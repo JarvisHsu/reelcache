@@ -26,6 +26,8 @@ if ($null -eq $lock) {
 
 try {
     $catalog = Read-Catalog -Config $cfg
+    # 迁移历史遗留的不安全 localPath（如尾部点号目录），清理前先保证路径可用
+    $fixedPaths = Repair-CatalogLocalPaths -Config $cfg -Catalog $catalog
     # 自愈：done 条目 size 与磁盘不符时以磁盘为准
     $healed = 0
     foreach ($hk in @($catalog.Keys)) {
