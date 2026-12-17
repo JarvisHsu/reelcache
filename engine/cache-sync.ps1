@@ -59,6 +59,7 @@ if (-not $OnlyQueue) {
     }
 }
 
+$task = $null
 try {
     $runSec = $RunSeconds
     if ($runSec -le 0) { $runSec = [int]$cfg.runSecondsPerCycle }
@@ -131,7 +132,7 @@ try {
                 if (-not $nm.StartsWith($srcBase, [StringComparison]::OrdinalIgnoreCase)) { continue }
                 $targetName = $srcBase + $sfx + $nm.Substring($srcBase.Length)
                 $target = Join-Path $finalDir $targetName
-                if (Test-Path -LiteralPath $target) { continue }
+                if (Test-FileLong $target) { continue }
                 $rel2 = '/dav' + $srcDir + '/' + $nm
                 $url2 = [string]$cfg.alistBase + (($rel2 -split '/' | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/')
                 $req2 = [System.Net.HttpWebRequest]::Create($url2)
@@ -139,7 +140,7 @@ try {
                 $req2.Headers.Add('Authorization', "Basic $b64")
                 $req2.Timeout = 30000
                 $resp2 = $req2.GetResponse()
-                $fs2 = New-Object System.IO.FileStream($target, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
+                $fs2 = New-Object System.IO.FileStream((ConvertTo-LongPath $target), [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
                 try { $resp2.GetResponseStream().CopyTo($fs2) } finally { $fs2.Close(); $resp2.Close() }
                 Write-CacheLog -Config $cfg -Message ("附带字幕已保存: {0}" -f $targetName)
             }
@@ -174,6 +175,16 @@ try {
                 $mem.state = 'paused'
                 $mem.nextAttemptAt = $disk.nextAttemptAt
                 $mem.failCount = $disk.failCount
+            }
+            # 另一个并发下载进程已把该任务收尾：以磁盘的 done 为准，
+            # 不能让本进程启动时的旧快照把它覆盖回 downloading。
+            if ([string]$disk.state -eq 'done' -and [string]$mem.state -ne 'done') {
+                foreach ($prop in @('state', 'completedAt', 'size', 'localPath', 'failCount', 'lastError', 'nextAttemptAt')) {
+                    if ($disk.PSObject.Properties.Name -contains $prop) {
+                        if ($mem.PSObject.Properties.Name -contains $prop) { $mem.$prop = $disk.$prop }
+                        else { $mem | Add-Member -NotePropertyName $prop -NotePropertyValue $disk.$prop }
+                    }
+                }
             }
             # priority 变了 = 用户改过优先级（片单会自动抬到 10，但用户可能设了 20）
             if ($null -ne $origPrio -and [int]$disk.priority -ne $origPrio) {
@@ -340,7 +351,7 @@ try {
         if ($task.nextAttemptAt -and [string]$task.nextAttemptAt -ne '' -and [datetime]$task.nextAttemptAt -gt $now) { exit 0 }
     } else {
         $candidates = @($catalog.Values | Where-Object {
-            ($_.state -eq 'pending' -or $_.state -eq 'downloading') -and
+            ($_.state -eq 'pending' -or $_.state -eq 'downloading' -or $_.state -eq 'failed') -and
             ($null -eq $_.nextAttemptAt -or [string]$_.nextAttemptAt -eq '' -or [datetime]$_.nextAttemptAt -le $now)
         } | Sort-Object -Property @{ Expression = { [int]$_.priority }; Descending = $true },
                                  @{ Expression = { if ($_.lastPlayed) { [datetime]$_.lastPlayed } else { [datetime]'2000-01-01' } }; Descending = $true },
@@ -393,9 +404,9 @@ try {
     if (-not (Test-Path -LiteralPath $partsDir)) { New-Item -ItemType Directory -Path $partsDir -Force | Out-Null }
     $partPath = Join-Path $partsDir ($hash + '.part')
     $finalDir = Split-Path -Parent $finalPath
-    if (-not (Test-Path -LiteralPath $finalDir)) { New-Item -ItemType Directory -Path $finalDir -Force | Out-Null }
+    Ensure-DirectoryLong $finalDir
 
-    if (Test-Path -LiteralPath $finalPath) {
+    if (Test-FileLong $finalPath) {
         $task.state = 'done'
         if (-not $task.completedAt) { $task.completedAt = (Get-Date).ToString('o') }
         Save-CatalogSafe
@@ -598,14 +609,14 @@ try {
 
     if ($doneBytes -ge $totalSize) {
         # 所有块都齐了
-        if (Test-Path -LiteralPath $partPath) {
-            if ((Get-Item -LiteralPath $partPath).Length -ne $totalSize) {
-                $fsx = New-Object System.IO.FileStream($partPath, [System.IO.FileMode]::Open,
+        if (Test-FileLong $partPath) {
+            if ((Get-FileLengthLong $partPath) -ne $totalSize) {
+                $fsx = New-Object System.IO.FileStream((ConvertTo-LongPath $partPath), [System.IO.FileMode]::Open,
                     [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
                 try { $fsx.SetLength($totalSize) } finally { $fsx.Close() }
             }
         }
-        Move-Item -LiteralPath $partPath -Destination $finalPath -Force
+        Move-FileLong -Source $partPath -Destination $finalPath -Force
         Save-Sidecars -VPath $vpath -FinalPath $finalPath
         Get-ChildItem -LiteralPath $dlDir -Filter "$hash.*" -ErrorAction SilentlyContinue | Remove-Item -Force
         $task.state = 'done'
@@ -849,14 +860,14 @@ try {
     }
 
     if ($finalBytes -ge $totalSize) {
-        if (Test-Path -LiteralPath $partPath) {
-            if ((Get-Item -LiteralPath $partPath).Length -ne $totalSize) {
-                $fsx = New-Object System.IO.FileStream($partPath, [System.IO.FileMode]::Open,
+        if (Test-FileLong $partPath) {
+            if ((Get-FileLengthLong $partPath) -ne $totalSize) {
+                $fsx = New-Object System.IO.FileStream((ConvertTo-LongPath $partPath), [System.IO.FileMode]::Open,
                     [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
                 try { $fsx.SetLength($totalSize) } finally { $fsx.Close() }
             }
         }
-        Move-Item -LiteralPath $partPath -Destination $finalPath -Force
+        Move-FileLong -Source $partPath -Destination $finalPath -Force
         Save-Sidecars -VPath $vpath -FinalPath $finalPath
         Get-ChildItem -LiteralPath $dlDir -Filter "$hash.*" -ErrorAction SilentlyContinue | Remove-Item -Force
         $task.state = 'done'
@@ -883,6 +894,23 @@ try {
         }
     }
     Save-CatalogSafe
+}
+catch {
+    $errMsg = [string]$_.Exception.Message
+    $errLine = ''
+    try { if ($_.InvocationInfo -and $_.InvocationInfo.ScriptLineNumber) { $errLine = ' 行' + $_.InvocationInfo.ScriptLineNumber } } catch { }
+    try { Write-CacheLog -Config $cfg -Level 'ERROR' -Message ('本轮异常{0}: {1}' -f $errLine, $errMsg) } catch { }
+    try {
+        if ($null -ne $task -and ([string]$task.state -ne 'done') -and ([string]$task.state -ne 'paused')) {
+            $task.state = 'failed'
+            $task.failCount = [int]$task.failCount + 1
+            $task.nextAttemptAt = (Get-Date).AddMinutes([int]$cfg.backoffMinutes).ToString('o')
+            $task.lastError = $errMsg
+            if (Get-Command Save-CatalogSafe -CommandType Function -ErrorAction SilentlyContinue) { Save-CatalogSafe }
+            elseif ($null -ne $catalog) { Save-Catalog -Config $cfg -Catalog $catalog }
+        }
+    } catch { }
+    exit 1
 }
 finally {
     Exit-CacheLock -Handle $lock

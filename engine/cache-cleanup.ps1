@@ -32,8 +32,8 @@ try {
         $he = $catalog[$hk]
         if ($he.state -ne 'done') { continue }
         $hlp = [string]$he.localPath
-        if (-not (Test-Path -LiteralPath $hlp)) { continue }
-        $hreal = (Get-Item -LiteralPath $hlp).Length
+        if (-not (Test-FileLong $hlp)) { continue }
+        $hreal = Get-FileLengthLong $hlp
         if ([long]$he.size -ne $hreal) { $he.size = $hreal; $healed++ }
     }
     if ($healed -gt 0) { Write-CacheLog -Config $cfg -Message ("自愈修正 size: {0} 条" -f $healed) }
@@ -54,9 +54,9 @@ try {
 
         $p = [string]$e.localPath
         $sz = 0L
-        if (Test-Path -LiteralPath $p) {
-            $sz = (Get-Item -LiteralPath $p).Length
-            if (-not $DryRun) { Remove-Item -LiteralPath $p -Force }
+        if (Test-FileLong $p) {
+            $sz = Get-FileLengthLong $p
+            if (-not $DryRun) { Remove-FileLong $p }
             $deleted += [pscustomobject]@{ Path = $p; Size = $sz; Reason = ('超过 {0} 天未播放' -f $cfg.retentionDays) }
             $freedBytes += $sz
         }
@@ -69,8 +69,8 @@ try {
         $e = $catalog[$key]
         if ($e.state -ne 'done') { continue }
         $p = [string]$e.localPath
-        if (-not (Test-Path -LiteralPath $p)) { continue }
-        $sz = (Get-Item -LiteralPath $p).Length
+        if (-not (Test-FileLong $p)) { continue }
+        $sz = Get-FileLengthLong $p
         # C 方案淘汰序：已播放的先删（按最久没播），未播放的按最早下载
         $played = $false
         $lp = [datetime]'2000-01-01'
@@ -90,7 +90,7 @@ try {
     foreach ($d in ($doneEntries | Sort-Object -Property PlayedGroup, PlayedTime)) {
         if ($total -le $capBytes) { break }
         if (-not $DryRun) {
-            Remove-Item -LiteralPath $d.Path -Force
+            Remove-FileLong $d.Path
             $catalog.Remove($d.Key)
         }
         $deleted += [pscustomobject]@{ Path = $d.Path; Size = $d.Size; Reason = ('超出容量上限 {0} GB' -f $cfg.maxCacheGB) }
@@ -102,7 +102,7 @@ try {
     foreach ($key in @($catalog.Keys)) {
         $e = $catalog[$key]
         if ($e.state -ne 'done') { continue }
-        if (-not (Test-Path -LiteralPath ([string]$e.localPath))) {
+        if (-not (Test-FileLong ([string]$e.localPath))) {
             if (-not $DryRun) { $catalog.Remove($key) }
             Write-CacheLog -Config $cfg -Level 'WARN' -Message ("缓存文件已不存在，移除条目: {0}" -f $key)
         }

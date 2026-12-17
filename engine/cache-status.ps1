@@ -22,7 +22,7 @@ $failed = @($catalog.Values | Where-Object { $_.state -eq 'failed' })
 
 $doneBytes = 0L
 foreach ($e in $done) {
-    if (Test-Path -LiteralPath ([string]$e.localPath)) { $doneBytes += (Get-Item -LiteralPath ([string]$e.localPath)).Length }
+    if (Test-FileLong ([string]$e.localPath)) { $doneBytes += Get-FileLengthLong ([string]$e.localPath) }
 }
 $partBytes = 0L
 foreach ($p in $partFiles) { $partBytes += $p.Length }
