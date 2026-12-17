@@ -22,9 +22,10 @@ function checkCss(src) {
   let depth = 0;
   for (const ch of css) { if (ch === '{') depth++; else if (ch === '}') depth--; }
   if (depth !== 0) problems.push('CSS 花括号不平衡，净值 ' + depth);
-  for (const sel of ['.card{', '.film{', '.ep.ready{', '.ep.nosub{']) {
+  for (const sel of ['.card{', '.film{', '.ep.ready{', '.ep.nosub{', '.libhead{']) {
     if (!css.replace(/\s+/g, '').includes(sel.replace(/\s+/g, ''))) problems.push('缺少关键规则 ' + sel);
   }
+  if (!/html\{background:var\(--bg\)\}/.test(css.replace(/\s+/g, ''))) problems.push('html 缺少主题背景色（内容少于一屏时底部会露白）');
   return problems;
 }
 const cssProblems = checkCss(html);

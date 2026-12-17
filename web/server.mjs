@@ -211,6 +211,7 @@ async function alistSearch(cfg, parent, keywords) {
 
 const indexStatus = { building: false, dirs: 0, found: 0, startedAt: null, error: null };
 let indexBuiltAt = 0;
+let lastIndexAttemptAt = 0;
 
 function indexPath() {
   return path.join(loadConfig().stateDir, 'search-index.json');
@@ -218,6 +219,25 @@ function indexPath() {
 
 function readIndex() {
   return readJson(indexPath(), null);
+}
+
+function indexIsUsable(idx) {
+  return !!(idx && idx.builtAt && Array.isArray(idx.entries) && idx.entries.length > 0);
+}
+
+function indexIsStale(idx, maxAgeMs) {
+  if (!indexIsUsable(idx)) return true;
+  const builtAtL = Date.parse(idx.builtAt) || 0;
+  return !builtAtL || (Date.now() - builtAtL) > maxAgeMs;
+}
+
+// 索引为空/构建失败后不要等 6 小时才重试；但失败时加 30 秒冷却，避免每个请求都打爆 AList。
+function maybeBuildIndex(maxAgeMs) {
+  if (indexStatus.building) return false;
+  if (!indexIsStale(readIndex(), maxAgeMs)) return false;
+  if (Date.now() - lastIndexAttemptAt < 30 * 1000) return false;
+  buildIndex();
+  return true;
 }
 
 async function buildIndex() {
@@ -228,16 +248,25 @@ async function buildIndex() {
   indexStatus.found = 0;
   indexStatus.startedAt = new Date().toISOString();
   indexStatus.error = null;
+  lastIndexAttemptAt = Date.now();
   log('开始建立影片索引');
   try {
     const entries = [];
     const queue = [cfg.sourceMount];
     const seen = new Set(queue);
     const deadline = Date.now() + 10 * 60 * 1000;
+    let failedDirs = 0;
+    let lastErr = '';
     while (queue.length > 0 && Date.now() < deadline && entries.length < 50000) {
       const dir = queue.shift();
       let list = [];
-      try { list = await alistList(cfg, dir); } catch { continue; }
+      try {
+        list = await alistList(cfg, dir);
+      } catch (e) {
+        failedDirs += 1;
+        lastErr = String((e && e.message) || e);
+        continue;
+      }
       indexStatus.dirs += 1;
       for (const e of list) {
         const vp = dir.replace(/\/+$/, '') + '/' + e.name;
@@ -251,9 +280,21 @@ async function buildIndex() {
         }
       }
     }
+    if (indexStatus.dirs === 0) {
+      // AList 未就绪 / 挂载未授权时最常见的坑：绝不再写一份空索引并当 6 小时有效。
+      indexStatus.error = lastErr ? ('没有扫描到任何目录：' + lastErr) : '没有扫描到任何目录（请检查 AList 与源挂载）';
+      log('影片索引失败: ' + indexStatus.error);
+      return;
+    }
+    if (entries.length === 0) {
+      indexStatus.error = '源目录扫描完成但没有任何条目（请检查挂载与授权）';
+      log('影片索引失败: ' + indexStatus.error);
+      return;
+    }
     writeJson(indexPath(), { builtAt: new Date().toISOString(), entries });
     indexBuiltAt = Date.now();
-    log(`影片索引完成: ${entries.length} 个影片，扫描 ${indexStatus.dirs} 个目录`);
+    const videos = entries.filter((e) => !e.isDir).length;
+    log(`影片索引完成: ${videos} 个影片，扫描 ${indexStatus.dirs} 个目录` + (failedDirs ? `（${failedDirs} 个目录读取失败）` : ''));
   } catch (err) {
     indexStatus.error = String(err && err.message || err);
     log('影片索引失败: ' + indexStatus.error);
@@ -268,6 +309,31 @@ async function buildIndex() {
 const subProbeCache = new Map();
 
 let disksCache = { at: 0, data: [] };
+
+function statfsAt(p) {
+  if (!p) return null;
+  try {
+    const s = fs.statfsSync(p);
+    const total = Number(s.blocks) * Number(s.bsize);
+    const free = Number(s.bavail) * Number(s.bsize);
+    if (total > 0 && Number.isFinite(total)) return { total, free };
+  } catch { /* 服务账户对盘根可能没权限，继续试下一个候选路径 */ }
+  return null;
+}
+
+// 优先 statfs 真实可写目录（LocalService 等服务账户直接 statfs("E:\\") 可能失败并误报 0）
+function spaceForPath(p, drive) {
+  const cands = [];
+  if (p) cands.push(p);
+  const d = String(drive || '').replace(/:$/, '');
+  if (d) cands.push(d + ':\\');
+  for (const c of cands) {
+    const r = statfsAt(c);
+    if (r) return r;
+  }
+  return { total: 0, free: 0 };
+}
+
 // 每个缓存根所在盘的总量 / 可用 / 本盘缓存占用（跳过 junction，避免重复统计）
 function diskStats(cfg) {
   if (Date.now() - disksCache.at < 10000) return disksCache.data;
@@ -279,12 +345,9 @@ function diskStats(cfg) {
     const p = String(r.path || '');
     const label = String(r.label || r.drive || '');
     const drv = String(r.drive || ((/([A-Za-z]):/.exec(p) || [])[1] || '')).toUpperCase();
-    let total = 0; let free = 0;
-    try {
-      const s2 = fs.statfsSync(drv ? (drv + ':\\') : p);
-      total = s2.blocks * s2.bsize;
-      free = s2.bavail * s2.bsize;
-    } catch { /* 拿不到就当 0 */ }
+    const sp = spaceForPath(p, drv);
+    const total = sp.total;
+    const free = sp.free;
     let used = 0; let count = 0;
     (function walk(d0) {
       let ents = [];
@@ -318,10 +381,9 @@ function predictRoot(cfg) {
   let best = null; let bestRatio = -1;
   for (const r of roots) {
     const drv = String(r.drive || ((/([A-Za-z]):/.exec(String(r.path || '')) || [])[1] || '')).toUpperCase();
-    let free = 0; let total = 0;
-    try {
-      if (drv) { const s2 = fs.statfsSync(drv + ':\\'); free = s2.bavail * s2.bsize; total = s2.blocks * s2.bsize; }
-    } catch { /* 取不到就当 0 */ }
+    const sp = spaceForPath(String(r.path || ''), drv);
+    const free = sp.free;
+    const total = sp.total;
     const ratio = total > 0 ? (free / total) : 0;
     if (ratio > bestRatio) { bestRatio = ratio; best = r; }
   }
@@ -494,13 +556,9 @@ function buildState() {
     return String(b.lastPlayed || '').localeCompare(String(a.lastPlayed || ''));
   });
 
-  let free = 0;
-  let totalDisk = 0;
-  try {
-    const st = fs.statfsSync(path.parse(cfg.contentDir).root || '/');
-    free = st.bavail * st.bsize;
-    totalDisk = st.blocks * st.bsize;
-  } catch { /* 忽略 */ }
+  const sp = spaceForPath(cfg.contentDir, '');
+  const free = sp.free;
+  const totalDisk = sp.total;
 
   return {
     now: new Date().toISOString(),
@@ -935,11 +993,8 @@ async function translateTitles(names) {
 
       const cfg = loadConfig();
       const idx = readIndex();
-      // 索引过期就后台重建，否则新加的片子永远进不了片库
-      try {
-        const builtAtL = idx && idx.builtAt ? Date.parse(idx.builtAt) : 0;
-        if ((!builtAtL || (Date.now() - builtAtL) > 6 * 3600 * 1000) && !indexStatus.building) buildIndex();
-      } catch { /* 重建失败不影响本次返回 */ }
+      // 索引缺失/为空/超过 6 小时都在后台重建（空索引或 AList 未就绪时不再等 6 小时）
+      try { maybeBuildIndex(6 * 3600 * 1000); } catch { /* 重建失败不影响本次返回 */ }
       let files = ((idx && idx.entries) || []).filter((e) => !e.isDir && (e.size || 0) >= minBytes);
 
       const isSample = (n) => /(^|[.\s_-])(sample|trailer|preview|预告|花絮|片花)([.\s_-]|$)/i.test(n);
@@ -985,6 +1040,9 @@ async function translateTitles(names) {
       const total = list.length;
       return sendJson(res, 200, {
         ok: true, total, offset, limit,
+        indexing: indexStatus.building,
+        progress: { dirs: indexStatus.dirs, found: indexStatus.found, error: indexStatus.error },
+        builtAt: idx && idx.builtAt ? idx.builtAt : null,
         items: list.slice(offset, offset + limit).map((g) => ({
           kind: g.kind,
           title: g.title,
@@ -1019,9 +1077,8 @@ async function translateTitles(names) {
     if (req.method === 'GET' && url.pathname === '/api/search') {
       const q = (url.searchParams.get('q') || '').trim().toLowerCase();
       const idx = readIndex();
-      const builtAt = idx && idx.builtAt ? Date.parse(idx.builtAt) : 0;
-      const stale = !builtAt || (Date.now() - builtAt) > 12 * 3600 * 1000;
-      if (stale && !indexStatus.building) { buildIndex(); }   // 后台跑，不阻塞
+      const builtAt = idx && idx.builtAt && Array.isArray(idx.entries) && idx.entries.length ? Date.parse(idx.builtAt) : 0;
+      try { maybeBuildIndex(12 * 3600 * 1000); } catch { /* 后台跑，不阻塞 */ }
       const all = (idx && Array.isArray(idx.entries)) ? idx.entries : [];
       const results = q
         ? all.filter((e) => e.name.toLowerCase().includes(q) || e.vpath.toLowerCase().includes(q)).slice(0, 300)
@@ -1037,8 +1094,21 @@ async function translateTitles(names) {
       });
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/index/status') {
+      const idx = readIndex();
+      const entries = Array.isArray(idx && idx.entries) ? idx.entries : [];
+      return sendJson(res, 200, {
+        ok: true,
+        indexing: indexStatus.building,
+        progress: { dirs: indexStatus.dirs, found: indexStatus.found, error: indexStatus.error },
+        builtAt: idx && idx.builtAt ? idx.builtAt : null,
+        entries: entries.length,
+        videos: entries.filter((e) => !e.isDir).length,
+      });
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/search/rebuild') {
-      if (!indexStatus.building) buildIndex();
+      if (!indexStatus.building) { lastIndexAttemptAt = 0; buildIndex(); }
       return sendJson(res, 200, { ok: true, indexing: true });
     }
 

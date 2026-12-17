@@ -76,63 +76,65 @@
 
 ### 0. 前置条件
 
-- 已部署并运行 **[AList](https://github.com/AlistGo/alist)**（本机或局域网均可）
-- **Node.js ≥ 18**（只用来跑 Web 控制台，零依赖）
-- **PowerShell 5.1**（Windows 自带）+ 一块放缓存的磁盘
-- AList **管理员账号**（下载引擎要用它登录 AList 调 API / WebDAV）
+- 已部署并运行 **[AList](https://github.com/AlistGo/alist)**（本机或局域网均可），并且 AList 里已有片源挂载（如夸克TV `/quark`）
+- **Node.js ≥ 18**（跑控制台，零依赖） + **PowerShell 5.1**（Windows 自带）
+- 一块放缓存用的磁盘（建议 ≥ 500 GB 空闲）
+- AList **管理员账号**（下载引擎用 API / WebDAV 访问 AList）
 
-### 1. 拿到代码
+### 1. 拿到代码，放好两份配置
 
 ```powershell
 git clone https://github.com/JarvisHsu/reelcache.git D:\reelcache
 cd D:\reelcache
-```
-
-### 2. 放好两份凭据/配置
-
-```powershell
 copy examples\alist.credentials.example.json alist.credentials.json
 copy examples\cache-config.example.json cache-config.json
+notepad cache-config.json
 ```
 
-然后按自己的环境改：
+最少改这 6 项（完整字段见 [docs/configuration.md](docs/configuration.md)）：
 
-`alist.credentials.json`（**不要提交、不要外发**）
+| 字段 | 例子 | 说明 |
+|---|---|---|
+| `cacheRoot` / `contentDir` / `stateDir` | `D:\MediaCache` / `...\content` / `...\state` | 缓存根、实际视频目录、状态/日志目录 |
+| `alistBase` | `http://127.0.0.1:5244` | AList 地址 |
+| `sourceMount` | `/quark` | 网盘片源在 AList 里的挂载路径 |
+| `cacheMount` | `/★本地缓存★` | AList 里指向 `contentDir` 的本地挂载名 |
 
-```json
-{
-  "BaseUrl": "http://127.0.0.1:5244",
-  "Username": "admin",
-  "Password": "你的 AList 密码"
-}
-```
+再改 `alist.credentials.json` 的 `BaseUrl` / `Username` / `Password`（**不要提交、不要外发**）。
 
-`cache-config.json` 至少改这几项：
+> 两个 JSON 必须是 **UTF-8 无 BOM**（记事本“另存为 UTF-8”即可；不要用 `Set-Content -Encoding UTF8`）。
+> AList 里需要把 `contentDir` 也挂载进来（例如 Local 驱动挂到 `/★本地缓存★`），电视端才能播放本地副本。
 
-```jsonc
-{
-  "cacheRoot":  "D:\\MediaCache",          // 缓存根目录
-  "contentDir": "D:\\MediaCache\\content", // 实际放视频的目录
-  "stateDir":   "D:\\MediaCache\\state",   // 状态/进度/日志
-  "alistBase":  "http://127.0.0.1:5244",
-  "alistLog":   "C:\\alist\\data\\log\\log.log", // AList 的日志（用于播放让路，可留空）
-  "sourceMount": "/media",        // 你的网盘在 AList 里的挂载路径
-  "cacheMount":  "/★本地缓存★"     // 本地缓存目录在 AList 里的挂载名
-}
-```
+### 2. 启动控制台并一键自检
 
-完整字段见 [docs/configuration.md](docs/configuration.md)。
-
-> AList 里需要把 `contentDir` 也挂载进来（例如挂到 `/★本地缓存★`），电视端才能播放本地副本。
-
-### 3. 启动 Web 控制台
+先启动控制台（这个窗口保持开着）：
 
 ```powershell
 node web\server.mjs
 # 打开 http://127.0.0.1:8088
 ```
 
-可用环境变量：
+**另开一个 PowerShell** 运行自检：
+
+```powershell
+node scripts\doctor.mjs
+```
+
+`doctor` 会逐项检查：Node 版本、配置/凭据是否合法（含 BOM）、目录是否可写、磁盘可用空间、AList 登录、片源挂载、本地缓存挂载、控制台 `/api/state` 磁盘统计与影片索引。全部 `PASS`（或只有合理 `WARN`）就说明环境可用；有 `FAIL` 按提示修。
+
+首次打开片库若为空：点片库标题右侧的 **「重建索引」**（首次启动也会自动建，进度显示在标题旁）。片库只显示值得缓存的影片：电影 ≥ 40 GB、剧集单集 ≥ 10 GB。
+
+**常见首跑问题**
+
+| 现象 | 处理 |
+|---|---|
+| 片库一直为空 | 点片库页「重建索引」；仍为空看 `doctor` 的 `/quark` 检查项。夸克TV 是两步授权：手机扫码确认后要在 AList 里把该存储“禁用→启用”，且**不要**在 AList 编辑页点“保存”（会清掉 `query_token`） |
+| 页面磁盘显示 0 GB | 多为服务账户对盘根无权限；用最新版（优先对 `contentDir` 取空间），并确认 `contentDir` 可写 |
+| AList 报 `设备数超限` | 手机夸克 App →「登录设备管理」解绑旧 TV 设备后重试 |
+| doctor 报 JSON 含 BOM | 用无 BOM 的 UTF-8 重新保存对应 JSON |
+| 控制台端口被占 | 设 `REELCACHE_PORT` 换端口，再访问对应地址 |
+
+控制台环境变量：
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
@@ -142,7 +144,7 @@ node web\server.mjs
 | `REELCACHE_CONFIG` | `<home>/cache-config.json` | 配置文件路径 |
 | `REELCACHE_CREDENTIALS` | `<home>/alist.credentials.json` | 凭据文件路径 |
 
-### 4. 注册下载引擎的计划任务
+### 3. 注册下载引擎的计划任务（管理员 PowerShell）
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
@@ -153,11 +155,11 @@ powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
 - `Reelcache-Daemon` —— 常驻调度器，每 ~10 秒检查一次「有没有该下的」
 - `Reelcache-Sync` —— 单次下载进程（由调度器拉起，下载一段就退出，天然抗崩溃）
 
-### 5. 开始用
+### 4. 开始用
 
 打开 `http://<你的机器>:8088`：
 
-1. 在「影视库」里找到片子 → 点集数格子里的 `＋N` 或直接点未缓存的集 → 加入下载
+1. 在「片库」里找到片子 → 点集数格子里的 `＋N` 或直接点未缓存的集 → 加入下载
 2. 「正在准备」里能看到进度 / 速度 / ETA
 3. 下完变成绿色格子 → 点一下直接播放
 4. 「详情」里可以暂停 / 取消 / 立即下载

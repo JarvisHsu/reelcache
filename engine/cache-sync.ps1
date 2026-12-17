@@ -521,7 +521,14 @@ try {
     # 之前用 $totalSize 判断，续传时已经有 46 GB 在盘上仍要求 80+5 GB 空闲，
     # 导致大文件下了 57% 就永远卡在"磁盘不足"里再也起不来。
     $drive = (Split-Path -Qualifier $cfg.contentDir).TrimEnd(':')
-    $free = (Get-PSDrive -Name $drive).Free
+    $spaceInfo = Get-FreeSpaceInfo -Path ([string]$cfg.contentDir) -Drive $drive
+    if ($null -eq $spaceInfo -or [long]$spaceInfo.Total -le 0) {
+        Write-CacheLog -Config $cfg -Level 'WARN' -Message ("无法读取磁盘剩余空间，暂停本轮下载: {0}" -f $cfg.contentDir)
+        $task.nextAttemptAt = (Get-Date).AddMinutes([int]$cfg.backoffMinutes).ToString('o')
+        Save-CatalogSafe
+        exit 0
+    }
+    $free = [long]$spaceInfo.Free
     # 已有进度要从「分块进度文件」里累加——catalog 根本没有 have 字段，
     # 之前读 catalog.have 永远得 0，于是续传时仍按整文件大小要空间，大文件永远起不来。
     $alreadyHave = 0L
