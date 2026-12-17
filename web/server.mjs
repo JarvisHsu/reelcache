@@ -1172,7 +1172,7 @@ async function translateTitles(names) {
         const script = candidates.find((p) => fs.existsSync(p)) || candidates[0];
         const child = spawn('powershell.exe', [
           '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-          '-File', script, '-TaskFile', argPath, '-RunSeconds', '0', '-Force',
+          '-File', script, '-TaskFile', argPath, '-ConfigFile', CONFIG_PATH, '-RunSeconds', '0', '-Force',
         ], { detached: true, stdio: 'ignore', windowsHide: true });
         child.unref();
         log('立即下载 pid=' + child.pid + ' ' + vp);

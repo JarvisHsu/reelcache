@@ -100,6 +100,11 @@ foreach ($t in $picked) {
         '-TaskFile', ('"' + $argFile + '"'),
         '-RunSeconds', [string]$runSec
     )
+    # 必须把当前配置路径传给子进程：cache-sync 默认只读 engine\cache-config.json，
+    # 标准安装把 cache-config.json 放在仓库根时会读不到。
+    if (-not [string]::IsNullOrWhiteSpace($ConfigFile)) {
+        $argList += @('-ConfigFile', ('"' + $ConfigFile + '"'))
+    }
     if ($perMbps -gt 0) { $argList += @('-MaxMbps', [string]$perMbps) }
     try {
         $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -PassThru -WindowStyle Hidden
