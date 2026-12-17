@@ -72,97 +72,64 @@
 
 ---
 
-## 快速开始（Windows）
+## 快速开始（Windows · 小白三步）
 
-### 0. 前置条件
+> 前提：电脑上已经装好并运行 **[AList](https://github.com/AlistGo/alist)**，且片源挂载（如夸克TV `/quark`）在 AList 里能看到文件。没有的话先到 AList 里添加并完成授权。
 
-- 已部署并运行 **[AList](https://github.com/AlistGo/alist)**（本机或局域网均可），并且 AList 里已有片源挂载（如夸克TV `/quark`）
-- **Node.js ≥ 18**（跑控制台，零依赖） + **PowerShell 5.1**（Windows 自带）
-- 一块放缓存用的磁盘（建议 ≥ 500 GB 空闲）
-- AList **管理员账号**（下载引擎用 API / WebDAV 访问 AList）
+### 第 1 步：装 Node.js
 
-### 1. 拿到代码，放好两份配置
+下载安装 **Node.js 18 LTS 或更新版本**（<https://nodejs.org/zh-cn/download> ，选 Windows 安装包一路“下一步”）。Windows 10/11 自带 PowerShell 5.1；再准备一块放缓存的大磁盘（建议 ≥ 500 GB 空闲）。
+
+### 第 2 步：下载仓库，双击安装向导
 
 ```powershell
 git clone https://github.com/JarvisHsu/reelcache.git D:\reelcache
-cd D:\reelcache
-copy examples\alist.credentials.example.json alist.credentials.json
-copy examples\cache-config.example.json cache-config.json
-notepad cache-config.json
 ```
 
-最少改这 6 项（完整字段见 [docs/configuration.md](docs/configuration.md)）：
+打开 `D:\reelcache\scripts`，**双击 `setup-windows.cmd`**（不要直接在压缩包里点，请先解压/克隆）。接下来跟着提示按回车就行：
 
-| 字段 | 例子 | 说明 |
-|---|---|---|
-| `cacheRoot` / `contentDir` / `stateDir` | `D:\MediaCache` / `...\content` / `...\state` | 缓存根、实际视频目录、状态/日志目录 |
-| `alistBase` | `http://127.0.0.1:5244` | AList 地址 |
-| `sourceMount` | `/quark` | 网盘片源在 AList 里的挂载路径 |
-| `cacheMount` | `/★本地缓存★` | AList 里指向 `contentDir` 的本地挂载名 |
+1. 输入 AList 地址（默认 `http://127.0.0.1:5244`）、管理员账号密码（输入密码时不显示）；
+2. 向导列出 AList 已有挂载，选一个片源挂载（如 `/quark`）并自动验证能列出文件；
+3. 选缓存目录（默认 `D:\MediaCache`），自动创建 `content` / `state` / `parts`；
+4. 如果 AList 里还没有指向缓存目录的本地挂载，会询问自动创建（默认 `/★本地缓存★`，电视靠它播放本地副本）；
+5. 询问是否安装开机自启的下载守护进程（会弹一次 UAC，点“是”，想省事就按回车同意）；
+6. 最后自动运行自检并打印下一步。
 
-再改 `alist.credentials.json` 的 `BaseUrl` / `Username` / `Password`（**不要提交、不要外发**）。
+向导会以 **UTF-8 无 BOM** 写出 `alist.credentials.json`、`cache-config.json`（已存在的会先备份为 `.bak-时间`），不打印密码。也可以非交互运行（见 `scripts\setup-windows.ps1` 的参数，如 `-HomeDir -AlistBase -AlistUser -AlistPassword -SourceMount -CacheMount -CacheRoot -CreateCacheMount -SkipInstall -NonInteractive`）。
 
-> 两个 JSON 必须是 **UTF-8 无 BOM**（记事本“另存为 UTF-8”即可；不要用 `Set-Content -Encoding UTF8`）。
-> AList 里需要把 `contentDir` 也挂载进来（例如 Local 驱动挂到 `/★本地缓存★`），电视端才能播放本地副本。
+### 第 3 步：启动控制台
 
-### 2. 启动控制台并一键自检
+**双击 `scripts\start-console.cmd`**（这个黑窗口保持开着），浏览器打开 `http://127.0.0.1:8088`。
 
-先启动控制台（这个窗口保持开着）：
+- 片库若为空：点标题右侧的 **「重建索引」**（首次启动也会自动建，进度显示在标题旁）。
+- 片库只显示“大到值得缓存”的：电影 ≥ 40 GB、剧集单集 ≥ 10 GB。
+- 以后随时可双击 `scripts\doctor.cmd` 自检；看下载进度、暂停、取消、立即下载都在控制台里。
 
-```powershell
-node web\server.mjs
-# 打开 http://127.0.0.1:8088
-```
+### 开始使用
 
-**另开一个 PowerShell** 运行自检：
-
-```powershell
-node scripts\doctor.mjs
-```
-
-`doctor` 会逐项检查：Node 版本、配置/凭据是否合法（含 BOM）、目录是否可写、磁盘可用空间、AList 登录、片源挂载、本地缓存挂载、控制台 `/api/state` 磁盘统计与影片索引。全部 `PASS`（或只有合理 `WARN`）就说明环境可用；有 `FAIL` 按提示修。
-
-首次打开片库若为空：点片库标题右侧的 **「重建索引」**（首次启动也会自动建，进度显示在标题旁）。片库只显示值得缓存的影片：电影 ≥ 40 GB、剧集单集 ≥ 10 GB。
+1. 在「片库」里找到片子 → 点集数格子里的 `＋N` 或直接点未缓存的集 → 加入下载
+2. 「正在准备」里能看到进度 / 速度 / ETA（并发上限默认 2 部，其余自动排队）
+3. 下完变成绿色格子 → 点一下直接播放
+4. 「详情」里可以暂停 / 取消 / 立即下载
 
 **常见首跑问题**
 
 | 现象 | 处理 |
 |---|---|
-| 片库一直为空 | 点片库页「重建索引」；仍为空看 `doctor` 的 `/quark` 检查项。夸克TV 是两步授权：手机扫码确认后要在 AList 里把该存储“禁用→启用”，且**不要**在 AList 编辑页点“保存”（会清掉 `query_token`） |
-| 页面磁盘显示 0 GB | 多为服务账户对盘根无权限；用最新版（优先对 `contentDir` 取空间），并确认 `contentDir` 可写 |
+| 片库一直为空 | 点片库页「重建索引」；仍为空双击 `scripts\doctor.cmd` 看 `/quark` 项。夸克TV 是两步授权：手机扫码确认后要在 AList 里把该存储“禁用→启用”，且**不要**在 AList 编辑页点“保存”（会清掉 `query_token`） |
 | AList 报 `设备数超限` | 手机夸克 App →「登录设备管理」解绑旧 TV 设备后重试 |
-| doctor 报 JSON 含 BOM | 用无 BOM 的 UTF-8 重新保存对应 JSON |
-| 控制台端口被占 | 设 `REELCACHE_PORT` 换端口，再访问对应地址 |
+| 向导报 AList 登录失败 | 确认 AList 已启动、地址/端口正确、账号是 AList 管理员 |
+| 页面磁盘显示 0 GB | 用最新版（已优先对 `contentDir` 取空间）；仍为 0 则检查 `contentDir` 权限并跑 `doctor` |
+| 控制台端口被占 | 设环境变量 `REELCACHE_PORT` 换端口后重启控制台 |
 
-控制台环境变量：
+### 手工配置（不想用向导时）
 
-| 变量 | 默认 | 说明 |
-|---|---|---|
-| `REELCACHE_PORT` | `8088` | 控制台端口 |
-| `REELCACHE_HOST` | `0.0.0.0` | 监听地址 |
-| `REELCACHE_HOME` | 仓库根目录 | 配置/凭据所在目录 |
-| `REELCACHE_CONFIG` | `<home>/cache-config.json` | 配置文件路径 |
-| `REELCACHE_CREDENTIALS` | `<home>/alist.credentials.json` | 凭据文件路径 |
+复制 `examples\alist.credentials.example.json` → `alist.credentials.json`、`examples\cache-config.example.json` → `cache-config.json`，按环境改 `cacheRoot` / `contentDir` / `stateDir` / `alistBase` / `sourceMount` / `cacheMount`（完整字段见 [docs/configuration.md](docs/configuration.md)），再改凭据文件的 `BaseUrl` / `Username` / `Password`。两个 JSON 必须 UTF-8 无 BOM（不要用 `Set-Content -Encoding UTF8`）。AList 里需用 Local 驱动把 `contentDir` 挂载为 `cacheMount`（默认 `/★本地缓存★`）。
 
-### 3. 注册下载引擎的计划任务（管理员 PowerShell）
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
-```
-
-它会注册两个计划任务：
-
-- `Reelcache-Daemon` —— 常驻调度器，每 ~10 秒检查一次「有没有该下的」
-- `Reelcache-Sync` —— 单次下载进程（由调度器拉起，下载一段就退出，天然抗崩溃）
-
-### 4. 开始用
-
-打开 `http://<你的机器>:8088`：
-
-1. 在「片库」里找到片子 → 点集数格子里的 `＋N` 或直接点未缓存的集 → 加入下载
-2. 「正在准备」里能看到进度 / 速度 / ETA
-3. 下完变成绿色格子 → 点一下直接播放
-4. 「详情」里可以暂停 / 取消 / 立即下载
+- 启动控制台：`node web\server.mjs`（或双击 `scripts\start-console.cmd`）
+- 自检：`node scripts\doctor.mjs` 或双击 `scripts\doctor.cmd`
+- 安装下载计划任务（管理员 PowerShell）：`powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1`
+- 控制台环境变量：`REELCACHE_PORT`（默认 8088）、`REELCACHE_HOST`（默认 0.0.0.0）、`REELCACHE_HOME`（默认仓库根）、`REELCACHE_CONFIG`（默认 `<home>/cache-config.json`）、`REELCACHE_CREDENTIALS`（默认 `<home>/alist.credentials.json`）
 
 ---
 
