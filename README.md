@@ -72,6 +72,14 @@
 
 ---
 
+## 让 AI 帮你装（可选）
+
+把这个仓库发给你的 AI 助手（WorkBuddy / Claude Code / Codex 等能读仓库、能执行命令的 AI），对它说：
+
+> 帮我安装并初始化这个仓库，先读仓库里的 `AGENTS.md` 和 `skills/reelcache-setup/SKILL.md`。
+
+AI 会按其中的安装向导 skill 完成：检查环境 → 启动控制台 → 通过白屏向导同款接口写配置 → 重建影片索引 → 运行 `doctor` 自检 → 可选安装后台下载守护。涉及密码、管理员权限或写入系统配置时它会先问你；不想把密码交给 AI，也可以让它只启动控制台，你自己在 `http://127.0.0.1:8088/setup` 页面填写。手工安装步骤仍然如下。
+
 ## 快速开始（Windows · 小白三步）
 
 > 前提：电脑上已经装好并运行 **[AList](https://github.com/AlistGo/alist)**，且片源挂载（如夸克TV `/quark`）在 AList 里能看到文件。没有的话先到 AList 里添加并完成授权。
