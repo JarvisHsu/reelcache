@@ -167,6 +167,38 @@ function Get-CacheLocalPath {
     return $full
 }
 
+# 把 AList 访问日志里的播放事件路径（已去掉 /dav 前缀，如 /★本地缓存★/... 或 /quark/...）
+# 归一化成 catalog 的 vpath：
+#   1. 从本地缓存挂载播放的，等价映射回片源挂载（cacheMount → sourceMount）；
+#   2. 本地缓存副本文件名带 localNameSuffix（如【本地】），去掉后缀才能对上云端 vpath。
+# 只做第 1 步时，从 /★本地缓存★ 播放的路径永远匹配不到 catalog（key 不带后缀），
+# 会被当「未缓存的播放」忽略，lastPlayed 不刷新。
+function Resolve-PlayEventCatalogPath {
+    param($Config, [string]$VPath)
+    $p = $VPath
+    if ([string]::IsNullOrEmpty($p)) { return $p }
+    $cm = [string]$Config.cacheMount
+    $sm = [string]$Config.sourceMount
+    if ($cm -ne '' -and $sm -ne '' -and $p.StartsWith($cm + '/')) {
+        $p = $sm + '/' + $p.Substring($cm.Length + 1)
+    }
+    $suffix = ' 【本地】'
+    if ($Config.PSObject.Properties.Name -contains 'localNameSuffix') { $suffix = [string]$Config.localNameSuffix }
+    if ($suffix -ne '') {
+        $slash = $p.LastIndexOf('/')
+        $dir = ''
+        $name = $p
+        if ($slash -ge 0) { $dir = $p.Substring(0, $slash + 1); $name = $p.Substring($slash + 1) }
+        $ext = [System.IO.Path]::GetExtension($name)
+        $base = [System.IO.Path]::GetFileNameWithoutExtension($name)
+        if ($base.EndsWith($suffix)) {
+            $base = $base.Substring(0, $base.Length - $suffix.Length)
+            $p = $dir + $base + $ext
+        }
+    }
+    return $p
+}
+
 # 迁移已有 catalog 条目的 unsafe localPath（例如历史下载留下的尾部点号目录）：
 # 旧路径存在而新路径不存在时，用 \\?\ 把第一个不同的路径段（目录或文件）原地重命名，并更新条目。
 function Repair-CatalogLocalPaths {
