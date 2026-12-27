@@ -263,12 +263,9 @@ try {
     $autoQueueOnPlay = $false
     if ($cfg.PSObject.Properties.Name -contains 'autoQueueOnPlay') { $autoQueueOnPlay = [bool]$cfg.autoQueueOnPlay }
     foreach ($ev in $newEvents) {
-        # 从 /cache 播放 = 播放的是本地缓存副本，要等价映射回 /media 的条目上，
-        # 这样才能刷新 lastPlayed，不会被 7 天规则误删。
-        $evPath = $ev.VPath
-        if ($evPath.StartsWith($cfg.cacheMount + '/')) {
-            $evPath = $cfg.sourceMount + '/' + $evPath.Substring($cfg.cacheMount.Length + 1)
-        }
+        # 从本地缓存挂载播放 = 播放的是本地缓存副本：先等价映射回片源挂载，再去掉
+        # 文件名里的 localNameSuffix（【本地】），才能匹配到 catalog 的云端 vpath 刷新 lastPlayed。
+        $evPath = Resolve-PlayEventCatalogPath -Config $cfg -VPath $ev.VPath
         $local = Get-CacheLocalPath -Config $cfg -VPath $evPath
         if ($null -eq $local) { continue }
 
