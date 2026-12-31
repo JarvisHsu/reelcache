@@ -58,7 +58,10 @@ try {
         $sz = 0L
         if (Test-FileLong $p) {
             $sz = Get-FileLengthLong $p
-            if (-not $DryRun) { Remove-FileLong $p }
+            if (-not $DryRun) {
+                Remove-FileLong $p
+                [void](Remove-VideoSidecarsLong -VideoPath $p)
+            }
             $deleted += [pscustomobject]@{ Path = $p; Size = $sz; Reason = ('超过 {0} 天未播放' -f $cfg.retentionDays) }
             $freedBytes += $sz
         }
@@ -93,6 +96,7 @@ try {
         if ($total -le $capBytes) { break }
         if (-not $DryRun) {
             Remove-FileLong $d.Path
+            [void](Remove-VideoSidecarsLong -VideoPath $d.Path)
             $catalog.Remove($d.Key)
         }
         $deleted += [pscustomobject]@{ Path = $d.Path; Size = $d.Size; Reason = ('超出容量上限 {0} GB' -f $cfg.maxCacheGB) }
@@ -135,24 +139,41 @@ try {
         }
     }
 
+    # ---- 孤儿字幕: 目录里只剩字幕(无视频/其它文件), 删掉(DryRun 只报告)
+    $root2 = [System.IO.Path]::GetFullPath($cfg.contentDir).TrimEnd('\')
+    $dirTree = @(Get-DirTreeLong -Root $root2)
+    foreach ($dir in $dirTree) {
+        try {
+            $entes = @(Get-ChildEntriesLong -Path $dir)
+            if ($entes.Count -eq 0) { continue }
+            $onlySubs = $true
+            foreach ($x in $entes) {
+                if ($x.IsDir) { $onlySubs = $false; break }
+                $xext = [System.IO.Path]::GetExtension([string]$x.Name).ToLower()
+                if ($script:CacheSubtitleExts -notcontains $xext) { $onlySubs = $false; break }
+            }
+            if (-not $onlySubs) { continue }
+            foreach ($x in $entes) {
+                $xsz = Get-FileLengthLong ([string]$x.FullName)
+                if (-not $DryRun) { Remove-FileLong ([string]$x.FullName) }
+                $deleted += [pscustomobject]@{ Path = [string]$x.FullName; Size = $xsz; Reason = 'orphan subtitle' }
+                $freedBytes += $xsz
+            }
+        } catch { }
+    }
+
     if ($deleted.Count -gt 0) {
         foreach ($d in $deleted) {
             Write-CacheLog -Config $cfg -Message ("删除 {0}  [{1}]  {2}" -f $d.Path, (Format-Size $d.Size), $d.Reason)
         }
     }
-    # 清掉删除后留下的空目录，避免 /cache 里出现同名空文件夹
-    try {
-        $root2 = [System.IO.Path]::GetFullPath($cfg.contentDir).TrimEnd('\')
-        $dirs = Get-ChildItem -LiteralPath $root2 -Recurse -Directory -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending
-        foreach ($d in $dirs) {
-            # 绝不能删 junction/符号链接：空目录判断会把链接当成空目录，
-            # 删掉后下载器又会重建为普通目录，导致分盘彻底失效（这次踩过）。
-            if (-not [string]::IsNullOrEmpty([string]$d.LinkType)) { continue }
-            if ([System.IO.Directory]::GetFileSystemEntries($d.FullName).Count -eq 0) {
-                Remove-Item -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue
-            }
-        }
-    } catch { }
+    # 清掉删除后留下的空目录 (长路径安全; dirTree 已跳过 junction/符号链接)
+    foreach ($d in $dirTree) {
+        try {
+            $entes = @(Get-ChildEntriesLong -Path $d)
+            if ($entes.Count -eq 0 -and -not $DryRun) { [System.IO.Directory]::Delete((ConvertTo-LongPath $d), $false) }
+        } catch { }
+    }
 
     Write-CacheLog -Config $cfg -Message ("清理完成：删除 {0} 个，释放 {1}，当前占用 {2}" -f $deleted.Count, (Format-Size $freedBytes), (Format-Size $total))
 
