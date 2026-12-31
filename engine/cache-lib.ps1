@@ -675,6 +675,72 @@ function Remove-FileLong {
     if ([System.IO.File]::Exists($lp)) { [System.IO.File]::Delete($lp) }
 }
 
+# ---------------------------------------------------------------- 目录/字幕清理（长路径安全）
+
+# 与 cache-sync.ps1 Save-Sidecars 的白名单一致
+$script:CacheSubtitleExts = @('.ass', '.srt', '.ssa', '.sup', '.idx', '.sub')
+
+# 长路径安全地列出目录下一层条目（文件 + 目录），不跟随 reparse point
+function Get-ChildEntriesLong {
+    param([string]$Path)
+    $out = @()
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $out }
+    $lp = ConvertTo-LongPath $Path
+    if (-not [System.IO.Directory]::Exists($lp)) { return $out }
+    foreach ($f in [System.IO.Directory]::GetFiles($lp)) {
+        $n = [System.IO.Path]::GetFileName($f)
+        $out += [pscustomobject]@{ Name = $n; FullName = (Join-Path $Path $n); IsDir = $false; IsReparse = $false }
+    }
+    foreach ($d in [System.IO.Directory]::GetDirectories($lp)) {
+        $n = [System.IO.Path]::GetFileName($d)
+        $isReparse = $false
+        try { $isReparse = (([System.IO.File]::GetAttributes($d) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) } catch { $isReparse = $true }
+        $out += [pscustomobject]@{ Name = $n; FullName = (Join-Path $Path $n); IsDir = $true; IsReparse = $isReparse }
+    }
+    return $out
+}
+
+# 长路径安全地枚举目录树（不含根自身）：跳过 junction/符号链接（reparse point），
+# 返回按路径长度从深到浅排序的目录全路径，便于自底向上删空目录。
+function Get-DirTreeLong {
+    param([string]$Root)
+    $all = New-Object System.Collections.ArrayList
+    if ([string]::IsNullOrWhiteSpace($Root)) { return @() }
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($Root)
+    while ($stack.Count -gt 0) {
+        $cur = [string]$stack.Pop()
+        foreach ($e in @(Get-ChildEntriesLong -Path $cur)) {
+            if (-not $e.IsDir -or $e.IsReparse) { continue }
+            [void]$all.Add([string]$e.FullName)
+            $stack.Push([string]$e.FullName)
+        }
+    }
+    return @($all | Sort-Object -Property @{ Expression = { ([string]$_).Length }; Descending = $true })
+}
+
+# 删除视频同目录、同基名的外挂字幕（.srt/.ass/.ssa/.sup/.idx/.sub）。
+# 字幕命名 = 视频名（含 localNameSuffix，如【本地】）的主干 + 字幕剩余部分（见 Save-Sidecars），
+# 即文件名以「视频名去掉扩展名 + '.'」开头；目录内其他文件一律不动。返回删除个数。
+function Remove-VideoSidecarsLong {
+    param([string]$VideoPath)
+    $removed = 0
+    if ([string]::IsNullOrWhiteSpace($VideoPath)) { return 0 }
+    $dir = Split-Path -Parent $VideoPath
+    $stem = [System.IO.Path]::GetFileNameWithoutExtension($VideoPath)
+    if ([string]::IsNullOrEmpty($dir) -or [string]::IsNullOrEmpty($stem)) { return 0 }
+    $prefix = $stem + '.'
+    foreach ($e in @(Get-ChildEntriesLong -Path $dir)) {
+        if ($e.IsDir) { continue }
+        $en = [string]$e.Name
+        $ext = [System.IO.Path]::GetExtension($en).ToLower()
+        if ($script:CacheSubtitleExts -notcontains $ext) { continue }
+        if (-not $en.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        try { Remove-FileLong ([string]$e.FullName); $removed++ } catch { }
+    }
+    return $removed
+}
+
 # ---------------------------------------------------------------- 稀疏文件
 
 # 把文件标记为稀疏（FSCTL_SET_SPARSE）。

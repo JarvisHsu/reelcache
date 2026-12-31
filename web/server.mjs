@@ -745,12 +745,30 @@ function removeFromWatchlist(vpath) {
   return true;
 }
 
+// 删除视频同目录同基名的外挂字幕（命名对应 cache-sync.ps1 的 Save-Sidecars：
+// 视频名去扩展名 + "." 开头 + 字幕扩展名），避免字幕残留导致目录删不掉
+function removeVideoSidecars(videoLocal) {
+  const exts = ['.ass', '.srt', '.ssa', '.sup', '.idx', '.sub'];
+  let removed = 0;
+  try {
+    const dir = path.dirname(videoLocal);
+    const stem = path.basename(videoLocal, path.extname(videoLocal)).toLowerCase() + '.';
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.toLowerCase().startsWith(stem)) continue;
+      if (!exts.includes(path.extname(name).toLowerCase())) continue;
+      try { fs.unlinkSync(path.join(dir, name)); removed += 1; } catch { /* ignore */ }
+    }
+  } catch { /* 目录可能不存在 */ }
+  return removed;
+}
+
 function deleteCached(vpath) {
   const cfg = loadConfig();
   const local = toLocalPath(cfg, vpath);
   if (!local) throw new Error('非法路径');
   const hadFile = fs.existsSync(local);
   if (hadFile) fs.unlinkSync(local);
+  removeVideoSidecars(local);
 
   // 文件和 catalog 里都没有 -> 什么都不做，别写脏墓碑、别清目录
   const cp0 = stateFile(cfg, 'catalog.json');
