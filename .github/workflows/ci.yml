@@ -23,6 +23,9 @@ jobs:
             node --check "$f"
           done
 
+      - name: 路径清洗规则对照测试（web 与 PowerShell 同规则）
+        run: node web/path-safe-test.mjs
+
       - name: 检查 .ps1 必须是 UTF-8 with BOM
         run: |
           fail=0

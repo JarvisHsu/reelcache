@@ -36,6 +36,8 @@
 | `maxTotalMbps` | `0` | 总限速；`0` = 不限 |
 | `autoQueueOnPlay` | `false` | 检测到播放时是否自动入队 |
 | `localNameSuffix` | `【本地】` | 缓存副本的文件名后缀 |
+| `videoExtensions` | `.mkv .mp4 .ts .m2ts .avi .mov .wmv .flv .rmvb .iso .mpg .mpeg` | 识别为视频的扩展名（小写、带点）。**缺省或为空时自动使用这组默认值**——旧版本升级上来的配置没有这个键也能正常入队、显示任务、清理，不会把所有文件当成「不是视频」 |
+| `watchlistPriority` | `10` | 片单 / 追剧任务入队时的优先级（数字越大越先下，与页面 high=20 / normal=10 / low=0 同一套刻度）。缺省按 `10` 处理 |
 
 > **连接数提醒**：`maxConcurrentDownloads` 会被 `.NET DefaultConnectionLimit` 卡住，
 > 引擎已自动调高；如果你自己改写过引擎，记得同步改这一行，否则会莫名其妙只有 0.2 MB/s。

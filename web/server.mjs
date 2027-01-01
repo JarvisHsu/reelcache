@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { winSafeSegment, safeLocalPath, toLongPath, videoExtsOf } from './path-safe.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // 部署根目录：默认是仓库根（web/ 的上一层）。可用 REELCACHE_HOME 指到别处。
@@ -211,30 +212,56 @@ function sourceOf(catalogEntry, watchlist) {
   return catalogEntry.source || 'play';
 }
 
-// 把 /media/x 映射成本地缓存路径，并做越界检查
+// 把 /media/x 映射成本地缓存路径，并做越界检查。
+// 每段按 ConvertTo-WinSafeSegment 同规则清洗（尾点/空格/非法字符/保留设备名），
+// 与 engine/cache-lib.ps1 的 ConvertTo-SafeLocalPath 保持一致：
+// 历史遗留的尾点目录（如 MOVIE.2024.\）在 Win32 普通 API 下解析不到，必须先清洗。
 function toLocalPath(cfg, vpath) {
   if (!vpath.startsWith(cfg.sourceMount + '/')) return null;
   // 多盘分流后，实际落盘位置以 catalog 记录为准（可能在 E 盘的链接目录下）
   try {
     const cat0 = readJson(stateFile(cfg, 'catalog.json'), { files: {} });
     const rec = cat0.files && cat0.files[vpath];
-    if (rec && typeof rec.localPath === 'string' && rec.localPath) return rec.localPath;
+    if (rec && typeof rec.localPath === 'string' && rec.localPath) return safeLocalPath(rec.localPath);
   } catch { /* 回落到按规则计算 */ }
   const rel = vpath.slice(cfg.sourceMount.length + 1);
   const root = path.resolve(cfg.contentDir);
   let full = path.resolve(root, rel);
   if (full !== root && !full.startsWith(root + path.sep)) return null;
+  full = safeLocalPath(full);
   const suffix = typeof cfg.localNameSuffix === 'string' ? cfg.localNameSuffix : '';
   if (suffix && full !== root) {
     const d = path.dirname(full);
     const nm = path.basename(full, path.extname(full));
-    full = path.join(d, nm + suffix + path.extname(full));
+    full = path.join(d, winSafeSegment(nm + suffix + path.extname(full)));
   }
   return full;
 }
 
+// catalog 里记录的原始 localPath（未清洗）。daemon 还没跑 Repair-CatalogLocalPaths 时，
+// 遗留文件仍可能在这个带尾点/不安全段的路径下。
+function rawCatalogLocalPath(cfg, vpath) {
+  try {
+    const rec = (readJson(stateFile(cfg, 'catalog.json'), { files: {} }).files || {})[vpath];
+    if (rec && typeof rec.localPath === 'string' && rec.localPath) return rec.localPath;
+  } catch { /* ignore */ }
+  return '';
+}
+
+// 规范路径 + 升级窗口期可能还在的旧路径，返回磁盘上实际存在的那个（没有则 actual=''）
+function resolveExistingVideo(cfg, vpath, local) {
+  const cands = [];
+  if (local) cands.push(local);
+  const raw = rawCatalogLocalPath(cfg, vpath);
+  if (raw && !cands.includes(raw)) cands.push(raw);
+  for (const c of cands) {
+    try { if (fs.statSync(toLongPath(c)).isFile()) return { local, actual: c, candidates: cands }; } catch { /* 不存在 */ }
+  }
+  return { local, actual: '', candidates: cands };
+}
+
 function fileSize(p) {
-  try { return fs.statSync(p).size; } catch { return null; }
+  try { return fs.statSync(toLongPath(p)).size; } catch { return null; }
 }
 
 // ---------------------------------------------------------------- AList
@@ -390,7 +417,7 @@ async function buildIndex() {
           if (!seen.has(vp)) { seen.add(vp); queue.push(vp); }
           // 目录也进索引，这样全库搜索能按文件夹名找片
           entries.push({ name: e.name, vpath: vp, size: 0, modified: e.modified || null, isDir: true });
-        } else if ((cfg.videoExtensions || []).includes(path.extname(e.name).toLowerCase())) {
+        } else if (videoExtsOf(cfg).includes(path.extname(e.name).toLowerCase())) {
           entries.push({ name: e.name, vpath: vp, size: Number(e.size) || 0, modified: e.modified || null, isDir: false });
           indexStatus.found += 1;
         }
@@ -532,7 +559,7 @@ function buildState() {
   const watchItems = Array.isArray(watchRaw.items) ? watchRaw.items : [];
   const watchSet = new Set(watchItems.map((w) => w.vpath));
 
-  const isVideo = (n) => (cfg.videoExtensions || []).includes(path.extname(n).toLowerCase());
+  const isVideo = (n) => videoExtsOf(cfg).includes(path.extname(n).toLowerCase());
   const tasks = [];
   let cachedBytes = 0;
   let cachedCount = 0;
@@ -543,6 +570,8 @@ function buildState() {
     if (!isVideo(vpath)) continue;
     const name = path.basename(vpath);
     const localPath = toLocalPath(cfg, vpath) || '';
+    // 实际磁盘路径：daemon 还没迁移的旧尾点条目，文件可能仍在 catalog 原始 localPath 下
+    let actualLocal = localPath;
     let total = Number(e.size) || 0;
     if (!total && e.state !== 'done') {
       total = sizeOf(vpath);
@@ -552,7 +581,11 @@ function buildState() {
     let exists = false;
 
     if (e.state === 'done') {
-      const sz = fileSize(localPath);
+      let sz = fileSize(localPath);
+      if (sz === null && typeof e.localPath === 'string' && e.localPath && e.localPath !== localPath) {
+        const rawSz = fileSize(e.localPath);
+        if (rawSz !== null) { sz = rawSz; actualLocal = e.localPath; }
+      }
       if (sz !== null) {
         exists = true;
         have = sz;
@@ -594,19 +627,19 @@ function buildState() {
       // 否则 vpath 少了后缀会 404 object not found。
       playPath: (() => {
         try {
-          if (!localPath) return '';
-          const rel = path.relative(cfg.contentDir, localPath).split(path.sep).join('/');
+          if (!actualLocal) return '';
+          const rel = path.relative(cfg.contentDir, actualLocal).split(path.sep).join('/');
           if (!rel || rel.startsWith('..')) return '';
           return String(cfg.cacheMount).replace(/\/+$/, '') + '/' + rel;
         } catch { return ''; }
       })(),
-      rootLabel: rootLabelOf(cfg, localPath),
+      rootLabel: rootLabelOf(cfg, actualLocal),
       hasSub: exists ? (() => {
         try {
-          const d = path.dirname(localPath);
-          const b = path.basename(localPath).replace(/\.[^.]+$/, '');
+          const d = path.dirname(actualLocal);
+          const b = path.basename(actualLocal).replace(/\.[^.]+$/, '');
           const exts = ['.ass', '.srt', '.ssa', '.sup', '.idx', '.sub'];
-          return fs.readdirSync(d).some((f) => exts.includes(path.extname(f).toLowerCase()) && f.startsWith(b));
+          return fs.readdirSync(toLongPath(d)).some((f) => exts.includes(path.extname(f).toLowerCase()) && f.startsWith(b));
         } catch { return false; }
       })() : false,
       priority: Number(e.priority) || 0,
@@ -746,29 +779,51 @@ function removeFromWatchlist(vpath) {
 }
 
 // 删除视频同目录同基名的外挂字幕（命名对应 cache-sync.ps1 的 Save-Sidecars：
-// 视频名去扩展名 + "." 开头 + 字幕扩展名），避免字幕残留导致目录删不掉
+// 视频名去扩展名 + "." 开头 + 字幕扩展名），避免字幕残留导致目录删不掉。
+// 走 \\?\ 扩展前缀：历史遗留的尾点目录（MOVIE.2024.\）只有扩展路径才能访问
 function removeVideoSidecars(videoLocal) {
+  if (!videoLocal) return 0;
   const exts = ['.ass', '.srt', '.ssa', '.sup', '.idx', '.sub'];
   let removed = 0;
   try {
     const dir = path.dirname(videoLocal);
     const stem = path.basename(videoLocal, path.extname(videoLocal)).toLowerCase() + '.';
-    for (const name of fs.readdirSync(dir)) {
+    for (const name of fs.readdirSync(toLongPath(dir))) {
       if (!name.toLowerCase().startsWith(stem)) continue;
       if (!exts.includes(path.extname(name).toLowerCase())) continue;
-      try { fs.unlinkSync(path.join(dir, name)); removed += 1; } catch { /* ignore */ }
+      try { fs.unlinkSync(toLongPath(path.join(dir, name))); removed += 1; } catch { /* ignore */ }
     }
   } catch { /* 目录可能不存在 */ }
   return removed;
+}
+
+// 自底向上删空目录（长路径安全、跳过 junction/符号链接），到 contentDir 为止
+function pruneEmptyDirs(root, start) {
+  const rootAbs = path.resolve(root);
+  let d = path.resolve(start);
+  while (d !== rootAbs && d.startsWith(rootAbs + path.sep)) {
+    try {
+      const st = fs.lstatSync(toLongPath(d));
+      if (st.isSymbolicLink() || !st.isDirectory()) break;   // 链接不能当空目录删
+    } catch { break; }
+    let names;
+    try { names = fs.readdirSync(toLongPath(d)); } catch { break; }
+    if (names.length !== 0) break;
+    try { fs.rmdirSync(toLongPath(d)); } catch { break; }
+    d = path.dirname(d);
+  }
 }
 
 function deleteCached(vpath) {
   const cfg = loadConfig();
   const local = toLocalPath(cfg, vpath);
   if (!local) throw new Error('非法路径');
-  const hadFile = fs.existsSync(local);
-  if (hadFile) fs.unlinkSync(local);
-  removeVideoSidecars(local);
+  // 候选路径：清洗后的规范路径 + catalog 里未清洗的原始路径（daemon 还没迁移的旧尾点条目）
+  const resolved = resolveExistingVideo(cfg, vpath, local);
+  const candidates = resolved.candidates;
+  const hadFile = !!resolved.actual;
+  if (hadFile) fs.unlinkSync(toLongPath(resolved.actual));
+  for (const c of candidates) removeVideoSidecars(c);
 
   // 文件和 catalog 里都没有 -> 什么都不做，别写脏墓碑、别清目录
   const cp0 = stateFile(cfg, 'catalog.json');
@@ -787,14 +842,10 @@ function deleteCached(vpath) {
     }
   } catch (e) { log('写墓碑失败: ' + e.message); }
 
-  // 清理空的父目录，避免 /cache 里留下同名空文件夹
+  // 清理空的父目录，避免 /cache 里留下同名空文件夹（新旧两条候选路径都清）
   try {
     const root = path.resolve(cfg.contentDir);
-    let d = path.dirname(local);
-    while (d !== root && d.startsWith(root + path.sep)) {
-      if (fs.lstatSync(d).isSymbolicLink()) break;   // 链接不能当空目录删
-      if (fs.readdirSync(d).length === 0) { fs.rmdirSync(d); d = path.dirname(d); } else { break; }
-    }
+    for (const c of candidates) pruneEmptyDirs(root, path.dirname(c));
   } catch (e) { log('清理空目录失败: ' + e.message); }
 
   // 顺手从 catalog 和片单里摘掉
@@ -1366,7 +1417,7 @@ async function translateTitles(names) {
       if (!p.startsWith(cfg.sourceMount)) return sendJson(res, 400, { ok: false, error: '只能浏览缓存来源目录' });
       const entries = await alistList(cfg, p, force);
       const out = entries
-        .filter((e) => e.is_dir || (cfg.videoExtensions || []).includes(path.extname(e.name).toLowerCase()))
+        .filter((e) => e.is_dir || videoExtsOf(cfg).includes(path.extname(e.name).toLowerCase()))
         .map((e) => ({
           name: e.name,
           isDir: !!e.is_dir,
@@ -1515,17 +1566,19 @@ async function translateTitles(names) {
       for (const [vp, e] of Object.entries(cat.files || {})) {
         if (!e || e.state === 'done') continue;
         if (e.state === 'downloading') continue;
-        const fp = e.localPath || '';
+        const fp = safeLocalPath(String(e.localPath || ''));
         let have = 0;
-        try {
-          const dir = path.dirname(fp);
-          const base = path.basename(fp).replace(/\.[^.]+$/, '');
-          for (const f of fs.readdirSync(dir)) {
-            if (f.startsWith(base + '.') && f.endsWith('.part')) { have = 1; break; }
-            const d = path.join(dir, f);
-            if (f.startsWith(base) && fs.statSync(d).isDirectory()) { have = 1; break; }
-          }
-        } catch { /* 目录不存在=没开始 */ }
+        if (fp) {
+          try {
+            const dir = path.dirname(fp);
+            const base = path.basename(fp).replace(/\.[^.]+$/, '');
+            for (const f of fs.readdirSync(toLongPath(dir))) {
+              if (f.startsWith(base + '.') && f.endsWith('.part')) { have = 1; break; }
+              const d = path.join(dir, f);
+              if (f.startsWith(base) && fs.statSync(toLongPath(d)).isDirectory()) { have = 1; break; }
+            }
+          } catch { /* 目录不存在=没开始 */ }
+        }
         if (have) continue;
         delete cat.files[vp];
         removed.push(vp);
@@ -1619,13 +1672,14 @@ async function translateTitles(names) {
       const vpath = String(body.path || '');
       const cfg = loadConfig();
       const local = toLocalPath(cfg, vpath);
-      if (!local || !fs.existsSync(local)) return sendJson(res, 200, { ok: false, error: '本地缓存文件不存在' });
+      const resolvedSub = local ? resolveExistingVideo(cfg, vpath, local) : { actual: '' };
+      if (!local || !resolvedSub.actual) return sendJson(res, 200, { ok: false, error: '本地缓存文件不存在' });
 
       const dir = vpath.replace(/\/[^/]+$/, '');
       const fname = path.basename(vpath);
       const base = fname.replace(/\.[^.]+$/, '');
       const suffix = typeof cfg.localNameSuffix === 'string' ? cfg.localNameSuffix : '';
-      const targetDir = path.dirname(local);
+      const targetDir = path.dirname(resolvedSub.actual);
       const exts = ['.ass', '.srt', '.ssa', '.sup', '.idx', '.sub'];
 
       let entries;
@@ -1642,14 +1696,14 @@ async function translateTitles(names) {
         if (!nm.toLowerCase().startsWith(base.toLowerCase())) continue;
         const targetName = base + suffix + nm.slice(base.length);
         const target = path.join(targetDir, targetName);
-        if (fs.existsSync(target)) { out.push({ name: targetName, status: 'exists' }); continue; }
+        if (fs.existsSync(toLongPath(target))) { out.push({ name: targetName, status: 'exists' }); continue; }
         try {
           const rel = '/dav' + dir + '/' + nm;
           const u = cfg.alistBase.replace(/\/$/, '') + rel.split('/').map(encodeURIComponent).join('/');
           const r2 = await fetch(u, { headers: { authorization: auth } });
           if (!r2.ok) throw new Error('HTTP ' + r2.status);
           const buf = Buffer.from(await r2.arrayBuffer());
-          fs.writeFileSync(target, buf);
+          fs.writeFileSync(toLongPath(target), buf);
           out.push({ name: targetName, status: 'saved', size: buf.length });
         } catch (e2) {
           out.push({ name: nm, status: 'failed', error: e2.message });
