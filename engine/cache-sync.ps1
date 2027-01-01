@@ -26,6 +26,10 @@ if ([string]::IsNullOrEmpty($here)) { $here = Split-Path -Parent $MyInvocation.M
 . (Join-Path $here 'cache-lib.ps1')
 
 $cfg = Get-CacheConfig -Path $ConfigFile
+# watchlistPriority 缺省（旧配置 / 按文档手写的最小配置）时按 10 处理，
+# 否则 StrictMode 下读取不存在的属性会直接抛异常
+$watchPriority = 10
+if ($cfg.PSObject.Properties.Name -contains 'watchlistPriority') { $watchPriority = [int]$cfg.watchlistPriority }
 Initialize-CacheDirs -Config $cfg
 
 # .NET 默认每个主机只允许 2 个并发连接（ServicePointManager.DefaultConnectionLimit=2）。
@@ -97,11 +101,11 @@ try {
             if ($catalog.ContainsKey($wv)) {
                 $we = $catalog[$wv]
                 if ($we.state -eq 'done') { continue }        # 已下完，从片单摘除
-                if ([int]$we.priority -lt [int]$cfg.watchlistPriority) { $we.priority = [int]$cfg.watchlistPriority }
+                if ([int]$we.priority -lt $watchPriority) { $we.priority = $watchPriority }
                 $we.source = 'watchlist'
                 if ($we.state -eq 'failed') { $we.state = 'pending'; $we.nextAttemptAt = $null; $we.failCount = 0 }
             } else {
-                $we = New-CatalogEntry -VPath $wv -LocalPath $wlocal -Priority ([int]$cfg.watchlistPriority) -Source 'watchlist'
+                $we = New-CatalogEntry -VPath $wv -LocalPath $wlocal -Priority $watchPriority -Source 'watchlist'
                 $catalog[$wv] = $we
                 Write-CacheLog -Config $cfg -Message ("片单加入: {0}" -f $wv)
             }

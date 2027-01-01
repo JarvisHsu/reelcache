@@ -16,18 +16,21 @@ if ([string]::IsNullOrEmpty($here)) { $here = Split-Path -Parent $MyInvocation.M
 . (Join-Path $here 'cache-lib.ps1')
 
 $cfg = Get-CacheConfig -Path $ConfigFile
-Initialize-CacheDirs -Config $cfg
-
-$lock = Enter-CacheLock -Config $cfg
-if ($null -eq $lock) {
-    Write-CacheLog -Config $cfg -Level 'WARN' -Message '另一轮正在运行，清理跳过'
-    exit 0
+# -DryRun 必须纯只读：不建目录、不抢锁、不写日志、不改路径
+$lock = $null
+if (-not $DryRun) {
+    Initialize-CacheDirs -Config $cfg
+    $lock = Enter-CacheLock -Config $cfg
+    if ($null -eq $lock) {
+        Write-CacheLog -Config $cfg -Level 'WARN' -Message '另一轮正在运行，清理跳过'
+        exit 0
+    }
 }
 
 try {
     $catalog = Read-Catalog -Config $cfg
-    # 迁移历史遗留的不安全 localPath（如尾部点号目录），清理前先保证路径可用
-    $fixedPaths = Repair-CatalogLocalPaths -Config $cfg -Catalog $catalog
+    # 迁移历史遗留的不安全 localPath（如尾部点号目录），清理前先保证路径可用（DryRun 只报告不迁移）
+    $fixedPaths = Repair-CatalogLocalPaths -Config $cfg -Catalog $catalog -DryRun:$DryRun
     # 自愈：done 条目 size 与磁盘不符时以磁盘为准
     $healed = 0
     foreach ($hk in @($catalog.Keys)) {
@@ -38,7 +41,7 @@ try {
         $hreal = Get-FileLengthLong $hlp
         if ([long]$he.size -ne $hreal) { $he.size = $hreal; $healed++ }
     }
-    if ($healed -gt 0) { Write-CacheLog -Config $cfg -Message ("自愈修正 size: {0} 条" -f $healed) }
+    if ($healed -gt 0) { Write-CacheLog -Config $cfg -Message ("自愈修正 size: {0} 条" -f $healed) -NoFile:$DryRun }
 
     $now = Get-Date
     $cutoff = $now.AddDays(-1 * [int]$cfg.retentionDays)
@@ -110,7 +113,7 @@ try {
         if ($e.state -ne 'done') { continue }
         if (-not (Test-FileLong ([string]$e.localPath))) {
             if (-not $DryRun) { $catalog.Remove($key) }
-            Write-CacheLog -Config $cfg -Level 'WARN' -Message ("缓存文件已不存在，移除条目: {0}" -f $key)
+            Write-CacheLog -Config $cfg -Level 'WARN' -Message ("缓存文件已不存在，移除条目: {0}" -f $key) -NoFile:$DryRun
         }
     }
 
@@ -164,7 +167,7 @@ try {
 
     if ($deleted.Count -gt 0) {
         foreach ($d in $deleted) {
-            Write-CacheLog -Config $cfg -Message ("删除 {0}  [{1}]  {2}" -f $d.Path, (Format-Size $d.Size), $d.Reason)
+            Write-CacheLog -Config $cfg -Message ("删除 {0}  [{1}]  {2}" -f $d.Path, (Format-Size $d.Size), $d.Reason) -NoFile:$DryRun
         }
     }
     # 清掉删除后留下的空目录 (长路径安全; dirTree 已跳过 junction/符号链接)
@@ -175,7 +178,7 @@ try {
         } catch { }
     }
 
-    Write-CacheLog -Config $cfg -Message ("清理完成：删除 {0} 个，释放 {1}，当前占用 {2}" -f $deleted.Count, (Format-Size $freedBytes), (Format-Size $total))
+    Write-CacheLog -Config $cfg -Message ("清理完成：删除 {0} 个，释放 {1}，当前占用 {2}" -f $deleted.Count, (Format-Size $freedBytes), (Format-Size $total)) -NoFile:$DryRun
 
     if (-not $DryRun) { Save-Catalog -Config $cfg -Catalog $catalog }
 

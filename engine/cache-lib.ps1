@@ -23,8 +23,11 @@ function Write-Utf8NoBom {
 }
 
 function Write-CacheLog {
-    param($Config, [string]$Message, [string]$Level = 'INFO')
-    $line = ('{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message) + [Environment]::NewLine
+    param($Config, [string]$Message, [string]$Level = 'INFO', [switch]$NoFile)
+    $line = ('{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message)
+    # -NoFile：只打到控制台，不建目录、不写 state/cache.log（cache-cleanup -DryRun 用）
+    if ($NoFile) { Write-Host $line; return }
+    $line = $line + [Environment]::NewLine
     $p = Join-Path $Config.stateDir 'cache.log'
     $dir = Split-Path -Parent $p
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
@@ -202,7 +205,7 @@ function Resolve-PlayEventCatalogPath {
 # 迁移已有 catalog 条目的 unsafe localPath（例如历史下载留下的尾部点号目录）：
 # 旧路径存在而新路径不存在时，用 \\?\ 把第一个不同的路径段（目录或文件）原地重命名，并更新条目。
 function Repair-CatalogLocalPaths {
-    param($Config, [hashtable]$Catalog)
+    param($Config, [hashtable]$Catalog, [switch]$DryRun)
     $changed = 0
     foreach ($k in @($Catalog.Keys)) {
         $e = $Catalog[$k]
@@ -212,6 +215,14 @@ function Repair-CatalogLocalPaths {
         if ($new -eq $old) { continue }
         $oldExists = Test-FileLong $old
         $newExists = Test-FileLong $new
+        if ($DryRun) {
+            # 只读预览：只报告将要迁移的路径，不改盘、不改内存 catalog、不写日志
+            if ($oldExists -and -not $newExists) {
+                Write-Host ("[DryRun] 将规范化缓存路径: {0} -> {1}" -f $old, $new)
+                $changed++
+            }
+            continue
+        }
         $ok = $false
         if ($oldExists -and -not $newExists) {
             $oRoot = [System.IO.Path]::GetPathRoot($old)
@@ -265,12 +276,26 @@ function Remove-CacheLocalSuffix {
     return ($d + '/' + $name + $ext)
 }
 
+# 与 examples/cache-config.example.json 的 videoExtensions 一致。
+# 配置缺这个键（旧版本升级上来的配置 / 按文档手写的最小配置）时回退默认列表，
+# 不能返回空数组——否则所有文件都被判成「不是视频」，任务入不了队也清理不到。
+$script:DefaultVideoExtensions = @('.mkv', '.mp4', '.ts', '.m2ts', '.avi', '.mov', '.wmv', '.flv', '.rmvb', '.iso', '.mpg', '.mpeg')
+
+function Get-VideoExtensions {
+    param($Config)
+    if ($null -ne $Config -and ($Config.PSObject.Properties.Name -contains 'videoExtensions')) {
+        $exts = @($Config.videoExtensions | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { ([string]$_).ToLower() })
+        if ($exts.Count -gt 0) { return $exts }
+    }
+    return $script:DefaultVideoExtensions
+}
+
 function Test-IsVideoPath {
     param($Config, [string]$Path)
     if ([string]::IsNullOrEmpty($Path)) { return $false }
     $ext = [System.IO.Path]::GetExtension($Path)
     if ([string]::IsNullOrEmpty($ext)) { return $false }
-    return ($Config.videoExtensions -contains $ext.ToLower())
+    return ((Get-VideoExtensions -Config $Config) -contains $ext.ToLower())
 }
 
 # ---------------------------------------------------------------- 目录（catalog）
