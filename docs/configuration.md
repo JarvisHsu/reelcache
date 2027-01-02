@@ -50,6 +50,7 @@
 | `retentionDays` | `7` | 保留天数（按「最近播放时间」倒推） |
 | `minFreeGB` | `5` | 下载前要求磁盘至少剩余多少 |
 | `seriesAhead` | `3` | 剧集缓存时，是否预取后续集数 |
+| `cleanupDeletedSource` | `false` | 清理时检查网盘源是否还在：确认源已删除（列目录成功但文件已不在，或目录已不存在）的本地缓存直接清理，不等 `retentionDays` 天。只认 AList 的明确答复，查询失败/超时一律跳过不删。缺省 `false` = 不检查源 |
 
 ## 多盘
 

@@ -71,6 +71,51 @@ try {
         if (-not $DryRun) { $catalog.Remove($key) }
     }
 
+    # ---- 规则 3：网盘源已删除（可选，cleanupDeletedSource=true）
+    # 删了网盘源之后不必再等 retentionDays 天。只信 AList 的明确答复（列目录成功但文件不在 / 目录 object not found）；
+    # 超时、网络错误等一律当不确定跳过（宁可漏删，不能因 AList 抽风误删本地缓存）。
+    if ($cfg.PSObject.Properties.Name -contains 'cleanupDeletedSource' -and [bool]$cfg.cleanupDeletedSource) {
+        $sm = [string]$cfg.sourceMount
+        $donePath = @{}
+        foreach ($dd in $deleted) { $donePath[[string]$dd.Path] = $true }
+        $byDir = @{}
+        foreach ($key in @($catalog.Keys)) {
+            $e = $catalog[$key]
+            if ($e.state -ne 'done') { continue }
+            if ($sm -eq '' -or -not ([string]$key).StartsWith($sm + '/')) { continue }
+            $lp3 = [string]$e.localPath
+            if (-not (Test-FileLong $lp3)) { continue }
+            if ($donePath.ContainsKey($lp3)) { continue }
+            $idx = ([string]$key).LastIndexOf('/')
+            if ($idx -le 0) { continue }
+            $d3 = ([string]$key).Substring(0, $idx)
+            if (-not $byDir.ContainsKey($d3)) { $byDir[$d3] = @() }
+            $byDir[$d3] += [string]$key
+        }
+        foreach ($d3 in @($byDir.Keys)) {
+            $st = Invoke-AlistDirState -Config $cfg -Path $d3
+            if ($st.State -eq 'error') {
+                Write-CacheLog -Config $cfg -Level 'WARN' -Message ("源存在性检查失败，跳过该目录（不删）: {0}" -f $d3) -NoFile:$DryRun
+                continue
+            }
+            foreach ($key in @($byDir[$d3])) {
+                $leaf = ([string]$key).Substring($d3.Length + 1)
+                $gone = ($st.State -eq 'notfound') -or ($st.State -eq 'ok' -and (@($st.Names) -notcontains $leaf))
+                if (-not $gone) { continue }
+                $e = $catalog[$key]
+                $p3 = [string]$e.localPath
+                $sz3 = Get-FileLengthLong $p3
+                if (-not $DryRun) {
+                    Remove-FileLong $p3
+                    [void](Remove-VideoSidecarsLong -VideoPath $p3)
+                    $catalog.Remove($key)
+                }
+                $deleted += [pscustomobject]@{ Path = $p3; Size = $sz3; Reason = '源文件已删除' }
+                $freedBytes += $sz3
+            }
+        }
+    }
+
     # ---- 规则 2：容量上限
     $doneEntries = @()
     foreach ($key in @($catalog.Keys)) {
