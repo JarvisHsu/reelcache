@@ -535,6 +535,39 @@ function Invoke-AlistFsList {
     } catch { return @() }
 }
 
+# 查一个目录在 AList 上的状态（用于「网盘源已删除」清理规则）：
+#   State='ok' + Names  → 列目录成功；
+#   State='notfound'    → 目录明确不存在（AList 报 object not found）；
+#   State='error'       → 超时 / 网络错误 / 权限等，结果不确定。
+# 绝不能把 error 当 notfound——不确定时调用方必须跳过，避免 AList 抽风导致误删本地缓存。
+function Invoke-AlistDirState {
+    param($Config, [string]$Path)
+    $unknown = [pscustomobject]@{ State = 'error'; Names = @() }
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $unknown }
+    $tok = Get-AlistToken -Config $Config
+    if (-not $tok) { return $unknown }
+    try {
+        $payload = @{ path = $Path; password = ''; page = 1; per_page = 0; refresh = $false } | ConvertTo-Json -Compress
+        $r = Invoke-WebRequest -Uri ([string]$Config.alistBase + '/api/fs/list') -Method Post `
+            -Body $payload -Headers @{ Authorization = $tok } `
+            -ContentType 'application/json; charset=utf-8' -UseBasicParsing -TimeoutSec 30
+        $j = [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray()) | ConvertFrom-Json
+        if ($j.code -eq 200 -and $j.data) {
+            $names = @()
+            foreach ($e in @($j.data.content)) { $names += [string]$e.name }
+            return [pscustomobject]@{ State = 'ok'; Names = $names }
+        }
+        $msg = [string]$j.message
+        if ($msg -match 'object not found|no such file|not exist') { return [pscustomobject]@{ State = 'notfound'; Names = @() } }
+        # token 可能过期 / 其它错误：清缓存下次重取，本轮按不确定处理
+        $script:AlistTokenCache = $null
+        return $unknown
+    } catch {
+        $script:AlistTokenCache = $null
+        return $unknown
+    }
+}
+
 # ---------------------------------------------------------------- 剧集识别
 
 # 从文件名里认出「第几季第几集」。认不出就返回 null（电影、综艺合集等）。
